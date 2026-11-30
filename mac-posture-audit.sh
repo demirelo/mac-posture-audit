@@ -30,7 +30,7 @@
 # shellcheck disable=SC2088
 set -uo pipefail
 
-SCRIPT_VERSION="1.7.0"
+SCRIPT_VERSION="1.7.1"
 
 # ── State ───────────────────────────────────────────────────────────────────
 # Every array below uses plain `X=()` assignment rather than `declare -a X`:
@@ -240,16 +240,15 @@ Flags (combinable):
                           --json output. Prints one line per id whose status
                           differs. Implies --json (run is collected internally).
   --exposure-catalog PATH Load a deny-list of known-bad browser extension IDs,
-                          editor extensions (publisher.name), MCP server package
-                          names, app bundle IDs, and brew formulae. Format is
-                          one entry per line: category|name|severity[|id].
+                          editor extensions (publisher.name), and MCP server IDs.
+                          One entry per line: category|name|severity[|id].
                           Categories: browser_extension_id, editor_extension,
-                          mcp_server, mcp_package, app_bundle_id, brew_formula.
+                          and mcp_server.
                           Severity: info (skip), warn, critical (fail).
                           Lines starting with # are comments. Matched entries
                           surface in *.suspicious check rows. Read-only.
-  --summary-line          After the normal report (or at the end of JSON
-                          output), print one extra machine-parseable line:
+  --summary-line          Print one extra machine-parseable line after the
+                          terminal report, or to stderr in JSON mode:
                           mac-posture-audit summary version=… profile=… …
                           For shell scripts that just need pass/warn/fail counts.
   --top N                 Cap the "Top risks to address" list to N items
@@ -695,9 +694,6 @@ _effort_of() {
 #   browser_extension_id   — Chromium/Firefox extension ID (32-char a-p for Chrome)
 #   editor_extension       — VS Code / Cursor / Windsurf publisher.name
 #   mcp_server             — MCP server id (the key in mcpServers JSON)
-#   mcp_package            — MCP launcher package name (npm/uvx/docker ref)
-#   app_bundle_id          — macOS application bundle identifier
-#   brew_formula           — homebrew formula or cask name (with optional tap)
 # Severity:
 #   info | warn | critical (mapped to skip / warn / fail when surfaced)
 #
@@ -732,6 +728,15 @@ load_exposure_catalog() {
     CATALOG_IDS+=("${id:-}")
   done <"$EXPOSURE_CATALOG_PATH"
   CATALOG_LOADED=true
+}
+
+# A readable catalog provides coverage only for categories with valid entries.
+_catalog_has_entries() {
+  local category
+  for category in ${CATALOG_CATEGORIES[@]+"${CATALOG_CATEGORIES[@]}"}; do
+    [[ "$category" == "$1" ]] && return 0
+  done
+  return 1
 }
 
 # _catalog_match CATEGORY VALUE
@@ -902,9 +907,11 @@ _record() {
   # Stable across runs so external consumers can diff successive scans by id.
   local status="$1" label="$2" hint="${3:-}" id="${4:-}"
   if [[ "${REDACT:-false}" == true && -n "${HOME:-}" ]]; then
-    # Keep the replacement tilde literal, including on stock Bash 3.2.
-    label="${label//"$HOME"/~}"
-    hint="${hint//"$HOME"/~}"
+    # Expand a variable so the replacement tilde stays literal on Bash 3.2
+    # and on newer versions that apply tilde expansion here.
+    local home_placeholder='~'
+    label="${label//"$HOME"/$home_placeholder}"
+    hint="${hint//"$HOME"/$home_placeholder}"
   fi
   if [[ "$MODE" != "json" ]]; then
     label=$(_terminal_text "$label")
@@ -4079,30 +4086,48 @@ section_18_backups() {
     skip "Time Machine destination state could not be parsed" "" "backup.tm.destination"
   fi
 
-  # Latest backup recency
-  LAST_TM=$(tmutil latestbackup 2>&1 || true)
-  if echo "$LAST_TM" | grep -qiE "/Backups\.backupdb|/com\.apple\.TimeMachine"; then
-    LAST_DATE=$(echo "$LAST_TM" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}' | tail -1)
-    if [[ -n "$LAST_DATE" ]]; then
-      LAST_EPOCH=$(date -j -f "%Y-%m-%d-%H%M%S" "$LAST_DATE" +%s 2>/dev/null || echo "")
-      NOW_EPOCH=$(date +%s)
-      if [[ -n "$LAST_EPOCH" ]]; then
-        AGE_DAYS=$(((NOW_EPOCH - LAST_EPOCH) / 86400))
-        if [[ "$AGE_DAYS" -le 2 ]]; then
-          pass "Time Machine: most recent backup ${AGE_DAYS} day(s) ago" "backup.tm.recency"
-        elif [[ "$AGE_DAYS" -le 7 ]]; then
-          warn "Time Machine: last backup ${AGE_DAYS} days ago" "Aim for at least weekly; daily preferred" "backup.tm.recency"
-        else
-          fail "Time Machine: last backup ${AGE_DAYS} days ago" "Plug in your TM drive and run a backup" "backup.tm.recency"
-        fi
-      else
-        pass "Time Machine: backups present (date parse failed)" "backup.tm.recency"
+  # Count a completed Time Machine backup only when the probe succeeds
+  # and returns a recognizable backup path and timestamp.
+  local last_backup last_date last_epoch now_epoch age_days
+  local time_machine_state=unknown
+  local timestamp='([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6})'
+  if last_backup=$(tmutil latestbackup 2>/dev/null) && [[ "$last_backup" != *$'\n'* ]]; then
+    last_date=""
+    case "$last_backup" in
+    com.apple.TimeMachine.*.backup | /*/com.apple.TimeMachine.*.backup)
+      if [[ "${last_backup##*/}" =~ ^com[.]apple[.]TimeMachine[.]${timestamp}[.]backup$ ]]; then
+        last_date="${BASH_REMATCH[1]}"
       fi
-    else
-      pass "Time Machine: backups present" "backup.tm.recency"
+      ;;
+    /Volumes/.timemachine/*)
+      if [[ "${last_backup##*/}" =~ ^${timestamp}[.]backup$ ]]; then
+        last_date="${BASH_REMATCH[1]}"
+      fi
+      ;;
+    /*/Backups.backupdb/*/*)
+      if [[ "${last_backup##*/}" =~ ^${timestamp}$ ]]; then
+        last_date="${BASH_REMATCH[1]}"
+      fi
+      ;;
+    esac
+    if [[ -n "$last_date" ]] &&
+      last_epoch=$(date -j -f "%Y-%m-%d-%H%M%S" "$last_date" +%s 2>/dev/null) &&
+      now_epoch=$(date +%s) && [[ "$last_epoch" -le "$now_epoch" ]]; then
+      age_days=$(((now_epoch - last_epoch) / 86400))
+      if [[ "$age_days" -le 2 ]]; then
+        time_machine_state=recent
+        pass "Time Machine: most recent backup ${age_days} day(s) ago" "backup.tm.recency"
+      elif [[ "$age_days" -le 7 ]]; then
+        time_machine_state=aging
+        warn "Time Machine: last backup ${age_days} days ago" "Aim for at least weekly; daily preferred" "backup.tm.recency"
+      else
+        time_machine_state=stale
+        fail "Time Machine: last backup ${age_days} days ago" "Connect your backup disk and run a backup." "backup.tm.recency"
+      fi
     fi
-  else
-    skip "Time Machine: no recent backup found" "Run: tmutil latestbackup" "backup.tm.recency"
+  fi
+  if [[ "$time_machine_state" == unknown ]]; then
+    skip "Time Machine: no recent backup found or verified" "Check the last completed backup in System Settings → General → Time Machine." "backup.tm.recency"
   fi
 
   # Auto-backup setting (informational)
@@ -4150,25 +4175,34 @@ section_18_backups() {
     fi
   fi
 
-  # Offsite backup tools
-  BACKUP_FOUND=()
-  [[ -d "/Applications/Backblaze.app" ]] && BACKUP_FOUND+=("Backblaze")
-  [[ -d "/Applications/Carbon Copy Cloner.app" ]] && BACKUP_FOUND+=("Carbon Copy Cloner")
-  [[ -d "/Applications/SuperDuper!.app" ]] && BACKUP_FOUND+=("SuperDuper!")
-  [[ -d "/Applications/Arq.app" ]] || [[ -d "/Applications/Arq 7.app" ]] && BACKUP_FOUND+=("Arq")
-  [[ -d "/Applications/Restic.app" ]] && BACKUP_FOUND+=("Restic")
-  if [[ ${#BACKUP_FOUND[@]} -gt 0 ]]; then
+  # App bundles show installed tools. Backup completion and location
+  # require independent evidence.
+  local -a backup_apps backup_app_roots
+  backup_apps=()
+  if [[ -n "${APP_ROOTS+set}" ]]; then
+    backup_app_roots=(${APP_ROOTS[@]+"${APP_ROOTS[@]}"})
+  else
+    backup_app_roots=("/Applications" "$HOME/Applications")
+  fi
+  local app root offsite_app_detected=false
+  for app in Backblaze "Carbon Copy Cloner" "SuperDuper!" Arq "Arq 7" Restic; do
+    for root in ${backup_app_roots[@]+"${backup_app_roots[@]}"}; do
+      if [[ -d "$root/$app.app" ]]; then
+        backup_apps+=("$app")
+        break
+      fi
+    done
+  done
+  local offsite_hint="Verify the date and location of the last completed offsite backup. Test a restore."
+  if [[ ${#backup_apps[@]} -gt 0 ]]; then
+    offsite_app_detected=true
     if [[ "$REDACT" == "true" ]]; then
-      pass "Offsite/secondary backup tool(s) detected (${#BACKUP_FOUND[@]})" "backup.offsite"
+      skip "Backup tools detected: ${#backup_apps[@]}. Offsite backup unverified." "$offsite_hint" "backup.offsite"
     else
-      pass "Offsite/secondary backup tool(s): ${BACKUP_FOUND[*]}" "backup.offsite"
+      skip "Backup tools detected: ${backup_apps[*]}. Offsite backup unverified." "$offsite_hint" "backup.offsite"
     fi
   else
-    if [[ "$REDACT" == "true" ]]; then
-      warn "No offsite backup tool detected" "Recommended: offsite encrypted backup with a private encryption key." "backup.offsite"
-    else
-      warn "No offsite backup tool detected" "Recommended: Backblaze with personal encryption key (offsite, encrypted)" "backup.offsite"
-    fi
+    warn "No offsite backup tool detected" "Verify any existing offsite backup or configure an encrypted one." "backup.offsite"
   fi
 
   # File-encryption tools
@@ -4184,71 +4218,30 @@ section_18_backups() {
     fi
   fi
 
-  # Composite: backup recovery path.
-  # Three classes of source matter here:
-  #   STRONG: Time Machine (configured + not severely stale) and offsite
-  #     tools (Backblaze, Arq, Carbon Copy Cloner, Restic). These cover
-  #     the whole disk including dev environments, /Applications, system
-  #     state, and offer versioning and ransomware resilience.
-  #   PARTIAL: iCloud Drive sync. Covers documents + desktop (only if the
-  #     user opted into "Desktop & Documents Folders"), Photos, and
-  #     iCloud-aware app data. Does NOT cover /Applications, ~/Dev,
-  #     brew installs, system config. Deletes propagate (no ransomware
-  #     resilience), versioning ≤30d, and E2E encryption requires ADP.
-  #     iCloud Backup (the iPhone feature) does not apply to Macs.
-  # Inline detection because section_19_icloud runs after section_18_backups.
-  tm_dest=$(_status_of "backup.tm.destination")
-  tm_age=$(_status_of "backup.tm.recency")
-  offsite=$(_status_of "backup.offsite")
-  have_tm=false
-  # Time Machine counts as a working source if a destination is configured;
-  # a moderately stale recency is still a recovery path, just an old one.
-  [[ "$tm_dest" == "pass" ]] && have_tm=true
-  # Severely stale TM (>7 days = "fail") doesn't count as a working source
-  # for the composite — by then the data on it is too old to recover from.
-  [[ "$tm_age" == "fail" ]] && have_tm=false
-  have_offsite=false
-  [[ "$offsite" == "pass" ]] && have_offsite=true
-  # iCloud Drive: presence of the local container directory is the
-  # canonical signal that Drive is provisioned for this user.
-  have_icloud=false
+  # The audit can verify Time Machine recency. It can detect signs of
+  # secondary copies, but cannot establish their age, scope or restore health.
+  local tm_destination have_tm=false have_icloud=false
+  tm_destination=$(_status_of "backup.tm.destination")
+  case "$time_machine_state" in
+  recent | aging) have_tm=true ;;
+  esac
   [[ -d "$HOME/Library/Mobile Documents/com~apple~CloudDocs" ]] && have_icloud=true
-
-  # Evidence: which of the three recovery sources are present. Booleans only —
-  # no destination names or paths, safe under --redact.
   ev_raw time_machine "$have_tm"
-  ev_raw offsite "$have_offsite"
+  ev time_machine_recency "$time_machine_state"
+  ev time_machine_destination "$tm_destination"
+  ev_raw offsite false
+  ev_raw offsite_app_detected "$offsite_app_detected"
   ev_raw icloud_drive "$have_icloud"
 
-  if $have_tm && $have_offsite; then
-    if $have_icloud; then
-      pass "Backup recovery path: Time Machine + offsite + iCloud Drive — full coverage with redundancy" "backup.recovery_path"
-    else
-      pass "Backup recovery path: Time Machine + offsite — disk loss is recoverable" "backup.recovery_path"
-    fi
-  elif ($have_tm || $have_offsite) && $have_icloud; then
-    primary=$($have_tm && echo "Time Machine" || echo "offsite")
-    pass "Backup recovery path: $primary + iCloud Drive — full disk via $primary, documents redundant via iCloud" "backup.recovery_path"
-  elif $have_tm || $have_offsite; then
-    if [[ "$REDACT" == "true" ]]; then
-      warn "Backup recovery path: single source — second source recommended" "Pair local full-disk backup with an offsite encrypted backup, or run two independent offsite backups." "backup.recovery_path"
-    else
-      warn "Backup recovery path: single source — second source recommended" "Either pair Time Machine with an offsite (Backblaze / Arq), or run two offsites. Both encrypted at rest." "backup.recovery_path"
-    fi
-  elif $have_icloud; then
-    if [[ "$REDACT" == "true" ]]; then
-      warn "Backup recovery path: cloud sync only — PARTIAL recovery (documents only)" "Cloud file sync does not cover applications, developer environments, package-manager state, or system state. Add local full-disk backup plus offsite encrypted backup for full coverage." "backup.recovery_path"
-    else
-      warn "Backup recovery path: iCloud Drive sync only — PARTIAL recovery (documents only)" "iCloud Drive syncs ~/Documents and ~/Desktop (only if you enabled 'Desktop & Documents Folders'), Photos, and iCloud-aware app data. It does NOT cover /Applications, ~/Dev, brew installs, or system state. Deletes propagate (no ransomware resilience), versioning ≤30d. Add a Time Machine drive + an offsite (Backblaze / Arq) for full coverage. Verify Advanced Data Protection is on at Settings → Apple ID for E2E encryption." "backup.recovery_path"
-    fi
+  if $have_tm; then
+    warn "Backup recovery path: completed Time Machine backup found. Offsite copy unverified." "$offsite_hint" "backup.recovery_path"
+  elif [[ "$time_machine_state" == stale ]]; then
+    warn "Backup recovery path: Time Machine backup is stale. Offsite copy unverified." "Run a new Time Machine backup. $offsite_hint" "backup.recovery_path"
+  elif [[ "$tm_destination" != warn ]] || $offsite_app_detected || $have_icloud; then
+    warn "Backup recovery path: no completed backup verified" "Check Time Machine and any secondary backup. Cloud sync can cover some files. Test a restore from a backup." "backup.recovery_path"
   else
-    if [[ "$REDACT" == "true" ]]; then
-      fail "Backup recovery path: NO source — disk loss is unrecoverable" "Configure local full-disk backup plus at least one encrypted offsite backup. Cloud file sync alone is not a backup." "backup.recovery_path"
-    else
-      fail "Backup recovery path: NO source — disk loss is unrecoverable" "Configure Time Machine + Backblaze (or equivalent). At least one offsite, encrypted at rest. Ransomware, drive failure, and accidental rm all assume you have a backup. iCloud Drive alone is not a backup — it's sync." "backup.recovery_path"
-    fi
+    fail "Backup recovery path: no Time Machine destination or secondary backup detected" "Set up Time Machine and an encrypted offsite backup, or verify any backup the audit could not detect." "backup.recovery_path"
   fi
-
 }
 
 section_19_icloud() {
@@ -5500,6 +5493,10 @@ _check_browser_extensions_inventory() {
     skip "No exposure catalog loaded — supply --exposure-catalog to surface known-bad browser extension IDs" "" "browser.extensions.suspicious"
     return
   fi
+  if ! _catalog_has_entries browser_extension_id; then
+    skip "Exposure catalog has no usable entries for browser extension IDs" "" "browser.extensions.suspicious"
+    return
+  fi
   if [[ "$suspicious_count" -eq 0 ]]; then
     pass "No catalog-matched suspicious browser extensions installed" "browser.extensions.suspicious"
     return
@@ -5618,6 +5615,10 @@ _check_editor_extensions() {
     skip "No exposure catalog loaded — supply --exposure-catalog to surface known-bad editor extension publishers" "" "dev.editor_extensions.suspicious"
     return
   fi
+  if ! _catalog_has_entries editor_extension; then
+    skip "Exposure catalog has no usable entries for editor extensions" "" "dev.editor_extensions.suspicious"
+    return
+  fi
   if [[ "$suspicious_count" -eq 0 ]]; then
     pass "No catalog-matched suspicious editor extensions installed" "dev.editor_extensions.suspicious"
     return
@@ -5694,7 +5695,7 @@ _check_mcp_servers() {
   fi
 
   local total=0 unpinned=0 remote=0 launcher=0 fscap=0 suspicious_count=0 fail_count=0 catalog_status=skip matched_status
-  local any_config_found=false
+  local configs_found=0 configs_inspected=0
   local webhook_provs=""
   local -a server_ids suspicious_hits
   server_ids=()
@@ -5702,9 +5703,10 @@ _check_mcp_servers() {
 
   local cfg flat envelope_inner ids sid upcount has_docker rcount lcount fscount wp
   for cfg in ${mcp_paths[@]+"${mcp_paths[@]}"}; do
+    [[ -e "$cfg" || -L "$cfg" ]] || continue
+    configs_found=$((configs_found + 1))
     [[ -f "$cfg" ]] || continue
-    any_config_found=true
-    # Validate (skip silently if malformed) when plutil is available.
+    # Validate when plutil is available.
     # NOTE: `plutil -lint` only validates property lists and rejects ALL JSON
     # ("Unexpected character {"), so it cannot be used here — MCP configs are
     # JSON. `-convert json -o /dev/null` parses the file as JSON, writes the
@@ -5715,6 +5717,7 @@ _check_mcp_servers() {
     fi
     # Flatten newlines so grep can match cross-line patterns.
     flat=$(tr '\n' ' ' <"$cfg" 2>/dev/null) || continue
+    configs_inspected=$((configs_inspected + 1))
     envelope_inner=""
     if [[ "$flat" == *'"mcpServers"'* ]]; then
       envelope_inner=$(printf '%s' "$flat" | sed -E 's/.*"mcpServers"[[:space:]]*:[[:space:]]*\{//')
@@ -5801,31 +5804,36 @@ _check_mcp_servers() {
     fi
   done
 
-  if ! $any_config_found; then
-    skip "No MCP config files found (no Cursor/Claude/Windsurf/Gemini configs detected)" "" "mcp.servers.count"
-    skip "No MCP config files found" "" "mcp.servers.unpinned"
-    skip "No MCP config files found" "" "mcp.servers.remote_http"
-    skip "No MCP config files found" "" "mcp.servers.launcher"
-    skip "No MCP config files found" "" "mcp.servers.filesystem_capable"
-    skip "No MCP config files found" "" "mcp.servers.webhook_destination"
-    skip "No MCP config files found" "" "mcp.servers.suspicious"
+  if [[ "$configs_inspected" -eq 0 ]]; then
+    local reason="No MCP config files found"
+    [[ "$configs_found" -gt 0 ]] && reason="MCP config files found, but none could be inspected"
+    local check
+    for check in count unpinned remote_http launcher filesystem_capable webhook_destination suspicious; do
+      skip "$reason" "" "mcp.servers.$check"
+    done
     return
   fi
 
+  local absent_status=pass coverage_hint="" coverage_suffix=""
+  if [[ "$configs_inspected" -lt "$configs_found" ]]; then
+    absent_status=skip
+    coverage_hint="Review the MCP config files that the audit could not inspect."
+    coverage_suffix=" ($configs_inspected of $configs_found configs inspected)"
+  fi
   if [[ "$total" -eq 0 ]]; then
-    skip "MCP config(s) present but no servers configured" "" "mcp.servers.count"
+    skip "No MCP servers found${coverage_suffix}" "$coverage_hint" "mcp.servers.count"
   else
-    skip "MCP servers configured: $total" "Each MCP server runs with the full filesystem + network access of the host process (Claude Desktop / Cursor / Windsurf / Gemini). Review periodically — host Settings → MCP." "mcp.servers.count"
+    skip "MCP servers configured: $total${coverage_suffix}" "Review periodically in the host's MCP settings. $coverage_hint" "mcp.servers.count"
   fi
 
   if [[ "$unpinned" -eq 0 ]]; then
-    pass "No MCP servers reference @latest or unpinned Docker tags" "mcp.servers.unpinned"
+    _record "$absent_status" "No MCP servers reference @latest or unpinned Docker tags${coverage_suffix}" "$coverage_hint" "mcp.servers.unpinned"
   else
     warn "$unpinned MCP launcher(s) reference @latest or :latest" "Unpinned MCP launchers fetch the newest registry release each time the host starts — a supply-chain compromise of the upstream package propagates immediately. Pin each entry to an exact version (or Docker image digest)." "mcp.servers.unpinned"
   fi
 
   if [[ "$remote" -eq 0 ]]; then
-    pass "No MCP servers configured via remote HTTP/SSE transports" "mcp.servers.remote_http"
+    _record "$absent_status" "No MCP servers configured via remote HTTP/SSE transports${coverage_suffix}" "$coverage_hint" "mcp.servers.remote_http"
   else
     warn "$remote MCP server(s) configured via remote HTTP/SSE endpoints" "Remote MCP transports send tool calls (and tool-call results, which may include file contents) to a third-party server. Treat the operator as a privileged third party. For web3 / wallet-related work, prefer local stdio MCP servers." "mcp.servers.remote_http"
   fi
@@ -5833,7 +5841,7 @@ _check_mcp_servers() {
   # Dynamic launchers — informational (skip), matching the sandbox.runtime
   # pattern. Never a failure on its own; pairs with mcp.servers.unpinned.
   if [[ "$launcher" -eq 0 ]]; then
-    skip "No MCP servers use dynamic launchers (npx/uvx/bunx/pipx/docker)" "" "mcp.servers.launcher"
+    skip "No MCP servers use dynamic launchers${coverage_suffix}" "$coverage_hint" "mcp.servers.launcher"
   else
     skip "$launcher MCP server(s) use dynamic launchers (npx/uvx/bunx/pipx/docker)" "Dynamic launchers fetch and run code at host startup. Not a failure on its own — pair with pinning (mcp.servers.unpinned) and prefer exact versions or image digests." "mcp.servers.launcher"
   fi
@@ -5841,7 +5849,7 @@ _check_mcp_servers() {
   # Filesystem-capable launchers — hedged label; this is a grep heuristic,
   # not a capability proof. Default warn; web3/developer/founder escalate.
   if [[ "$fscap" -eq 0 ]]; then
-    pass "No MCP servers appear filesystem-capable" "mcp.servers.filesystem_capable"
+    _record "$absent_status" "No MCP servers appear filesystem-capable${coverage_suffix}" "$coverage_hint" "mcp.servers.filesystem_capable"
   else
     warn "MCP server launcher(s) appear filesystem-capable" "Review configured MCP servers; avoid broad filesystem grants for agent tools. An agent with filesystem reach can read SSH keys, cloud creds, and wallet data." "mcp.servers.filesystem_capable"
   fi
@@ -5849,7 +5857,7 @@ _check_mcp_servers() {
   # Webhook/exfil-shaped destination referenced in an MCP config. Provider name
   # only; env values (which often hold the actual webhook URL) are never read.
   if [[ -z "$webhook_provs" ]]; then
-    pass "No webhook/exfil destinations referenced in MCP configs" "mcp.servers.webhook_destination"
+    _record "$absent_status" "No webhook/exfil destinations referenced in MCP configs${coverage_suffix}" "$coverage_hint" "mcp.servers.webhook_destination"
   else
     warn "MCP config(s) reference a webhook destination: $(_dedup_csv "$webhook_provs")" "An MCP server told to POST to a webhook can exfiltrate whatever the agent reads. Confirm the destination is one you configured; treat its operator as a privileged third party." "mcp.servers.webhook_destination"
   fi
@@ -5858,8 +5866,12 @@ _check_mcp_servers() {
     skip "No exposure catalog loaded — supply --exposure-catalog to surface known-bad MCP server IDs" "" "mcp.servers.suspicious"
     return
   fi
+  if ! _catalog_has_entries mcp_server; then
+    skip "Exposure catalog has no usable entries for MCP server IDs" "" "mcp.servers.suspicious"
+    return
+  fi
   if [[ "$suspicious_count" -eq 0 ]]; then
-    pass "No catalog-matched MCP servers configured" "mcp.servers.suspicious"
+    _record "$absent_status" "No catalog-matched MCP servers configured${coverage_suffix}" "$coverage_hint" "mcp.servers.suspicious"
     return
   fi
   local out="" entry sev_label
@@ -6022,7 +6034,8 @@ _check_attack_chains() {
   # risk on it, AND a valuable on-host target the agent could reach.
   local asc_surface=false asc_risk=false asc_target=false
   [[ "${AGENT_FILES_FOUND:-0}" -gt 0 ]] && asc_surface=true
-  case "$(_status_of mcp.servers.filesystem_capable)" in pass | warn | fail) asc_surface=true ;; esac
+  case "$mcp_fs" in pass | warn | fail) asc_surface=true ;; esac
+  case "$mcp_remote" in warn | fail) asc_surface=true ;; esac
   case "$(_status_of ide.vscode.workspace_trust)" in pass | warn | fail) asc_surface=true ;; esac
   case "$(_status_of ide.cursor.workspace_trust)" in pass | warn | fail) asc_surface=true ;; esac
   for r in mcp.servers.filesystem_capable mcp.servers.remote_http \
@@ -6312,7 +6325,8 @@ run_all_sections() {
 }
 
 _diff_parse_rows() {
-  # _diff_parse_rows SOURCE_NAME
+  # _diff_parse_rows SOURCE_NAME [with-profile]
+  # In with-profile mode, the first line is the profile or "unknown".
   # Parse JSON structurally: labels, nested objects, and member order must not
   # change the comparison. Do not emit partial results from an invalid file.
   # Limits bound memory, recursion, and comparison work on imported reports.
@@ -6320,7 +6334,7 @@ _diff_parse_rows() {
   # Stock awk can silently truncate records at NUL. Map it to another raw
   # control byte that is also forbidden in JSON before awk reads the input.
   # This preserves byte counts and cannot alter any valid JSON document.
-  LC_ALL=C tr '\000' '\001' | LC_ALL=C awk -v source="$1" '
+  LC_ALL=C tr '\000' '\001' | LC_ALL=C awk -v source="$1" -v metadata="${2:-}" '
     function bad(message) {
       failed = 1
       printf "--diff: %s %s\n", source, message > "/dev/stderr"
@@ -6490,6 +6504,11 @@ _diff_parse_rows() {
             found_results = 1
             if (peek() != "[") bad("JSON must contain a results array")
             array_value(depth + 1, "results")
+          } else if (mode == "root" && key == "executive_verdict" && metadata == "with-profile" && peek() == "{") {
+            object_value(depth + 1, "verdict")
+          } else if (mode == "verdict" && key == "profile") {
+            value(depth + 1, 1)
+            if (kind == "string" && length(scalar) <= 64 && scalar ~ /^[a-zA-Z0-9_-]+$/) profile = scalar
           } else {
             value(depth + 1, mode == "row" && (key == "id" || key == "status"))
             if (mode == "row" && key == "id") { id = scalar; idtype = kind }
@@ -6574,6 +6593,7 @@ _diff_parse_rows() {
       }
     }
     BEGIN {
+      rows = 0
       for (i = 1; i < 256; i++) octets[sprintf("%c", i)] = i
       escapes["\""] = "\""; escapes["\\"] = "\\"; escapes["/"] = "/"
       escapes["b"] = sprintf("%c", 8); escapes["f"] = sprintf("%c", 12)
@@ -6598,6 +6618,7 @@ _diff_parse_rows() {
       ws()
       if (peek() != "") bad("contains trailing data after the JSON document")
       if (!found_results) bad("JSON must contain a results array")
+      if (metadata == "with-profile") print (profile == "" ? "unknown" : profile)
       for (i = 1; i <= rows; i++) print pairs[i]
     }
   '
@@ -6606,19 +6627,28 @@ _diff_parse_rows() {
 emit_diff() {
   # Compare current run's JSON_ROWS against the JSON file at $DIFF_PATH.
   # Prints one line per change. Exits 0 on no changes, 1 on any change,
-  # 2 on parse error. Runtime stays stock-shell only (no python3/jq/node).
-  local current_body prev_pairs curr_pairs ids
+  # 2 on parse or write error. Runtime stays stock-shell only (no python3/jq/node).
+  local current_body prev_pairs curr_pairs ids previous_profile profile_changed=false
   current_body=$(
     IFS=,
     echo "${JSON_ROWS[*]:-}"
   )
-  prev_pairs=$(_diff_parse_rows "previous" <"$DIFF_PATH") || exit 2
+  prev_pairs=$(_diff_parse_rows "previous" with-profile <"$DIFF_PATH") || exit 2
+  previous_profile=${prev_pairs%%$'\n'*}
+  prev_pairs=${prev_pairs#"$previous_profile"}
+  if [[ "$previous_profile" == unknown ]]; then
+    printf '%s\n' 'Previous report profile is unknown. Status changes may reflect different profiles.' >&2
+  elif [[ "$previous_profile" != "$PROFILE" ]]; then
+    profile_changed=true
+    printf 'Profiles differ (%s → %s). Status changes have no improvement or regression classification.\n' "$previous_profile" "$PROFILE" >&2
+  fi
   curr_pairs=$(printf '{"results":[%s]}' "$current_body" | _diff_parse_rows "current") || exit 2
 
   ids=$(printf '%s\n%s\n' "$prev_pairs" "$curr_pairs" | awk 'NF {print $1}' | sort -u)
   # Compare by indexed maps. A large imported report must not create one
   # subprocess and one full scan of the maps per check.
-  printf '%s\n' "$prev_pairs" '#CURRENT' "$curr_pairs" '#IDS' "$ids" | awk '
+  local comparison comparison_status=0
+  comparison=$(printf '%s\n' "$prev_pairs" '#CURRENT' "$curr_pairs" '#IDS' "$ids" | awk -v profile_changed="$profile_changed" '
     mode == 0 && $0 == "#CURRENT" { mode = 1; next }
     mode == 1 && $0 == "#IDS" { mode = 2; next }
     NF == 0 { next }
@@ -6633,17 +6663,21 @@ emit_diff() {
       else {
         marker = "~"
         if (p == "skip" || c == "skip") marker = "?"
+        else if (profile_changed == "true") marker = "~"
         else if ((p == "pass" && (c == "warn" || c == "fail")) || (p == "warn" && c == "fail")) marker = "^"
         else if ((p == "fail" && (c == "warn" || c == "pass")) || (p == "warn" && c == "pass")) marker = "v"
         printf "%s %s\t%s -> %s\n", marker, id, p, c
       }
     }
     END {
-      if (!changes) print "no posture changes"
+      if (!changes) print (profile_changed == "true" ? "no status changes" : "no posture changes")
       exit (changes ? 1 : 0)
     }
-  '
-  exit $?
+  ') || comparison_status=$?
+  [[ "$comparison_status" -le 1 ]] || exit 2
+  trap '' PIPE
+  printf '%s\n' "$comparison" || exit 2
+  exit "$comparison_status"
 
 }
 
@@ -6927,23 +6961,23 @@ emit_markdown_report() {
   local host total i n st icon cell
   host=$(redact host "$(hostname)")
   total=$((PASS_N + WARN_N + FAIL_N + SKIP_N))
-  printf '# macOS Posture Audit\n\n'
-  printf -- '- **Host:** %s\n' "$(_md_cell "$host")"
-  printf -- '- **macOS:** %s · **Arch:** %s · **Profile:** %s\n' "$(_md_cell "$MACOS_VER")" "$(_md_cell "$ARCH")" "$PROFILE"
-  printf -- '- **Summary:** %d pass · %d warn · %d fail · %d skip (%d total)\n\n' "$PASS_N" "$WARN_N" "$FAIL_N" "$SKIP_N" "$total"
+  printf '# macOS Posture Audit\n\n' || return 2
+  printf -- '- **Host:** %s\n' "$(_md_cell "$host")" || return 2
+  printf -- '- **macOS:** %s · **Arch:** %s · **Profile:** %s\n' "$(_md_cell "$MACOS_VER")" "$(_md_cell "$ARCH")" "$PROFILE" || return 2
+  printf -- '- **Summary:** %d pass · %d warn · %d fail · %d skip (%d total)\n\n' "$PASS_N" "$WARN_N" "$FAIL_N" "$SKIP_N" "$total" || return 2
 
-  printf '## Executive Verdict\n\n'
+  printf '## Executive Verdict\n\n' || return 2
   if [[ "$FAIL_N" -eq 0 ]]; then
-    printf 'No failures detected: %d pass, %d warn, %d skip. Skipped checks remain unverified.\n\n' "$PASS_N" "$WARN_N" "$SKIP_N"
+    printf 'No failures detected: %d pass, %d warn, %d skip. Skipped checks remain unverified.\n\n' "$PASS_N" "$WARN_N" "$SKIP_N" || return 2
   else
-    printf '%d pass, %d fail.\n\n' "$PASS_N" "$FAIL_N"
+    printf '%d pass, %d fail.\n\n' "$PASS_N" "$FAIL_N" || return 2
   fi
-  printf '%s\n\n' "$(_verdict_note)"
-  printf '**Action priority: %s**\n\n' "$OVERALL_PRIORITY"
+  printf '%s\n\n' "$(_verdict_note)" || return 2
+  printf '**Action priority: %s**\n\n' "$OVERALL_PRIORITY" || return 2
 
-  printf '## Top risks to address\n\n'
+  printf '## Top risks to address\n\n' || return 2
   if [[ "$TOP_N" -ne 0 && ${RANK_ID[*]+${#RANK_ID[@]}} -gt 0 ]]; then
-    printf '| # | tier | effort | id | finding |\n|---|------|--------|----|---------|\n'
+    printf '| # | tier | effort | id | finding |\n|---|------|--------|----|---------|\n' || return 2
     local shown=0 tier idx t
     for tier in urgent high medium low; do
       for ((idx = 0; idx < ${RANK_ID[*]+${#RANK_ID[@]}}; idx++)); do
@@ -6952,18 +6986,18 @@ emit_markdown_report() {
         shown=$((shown + 1))
         [[ "$shown" -gt "$TOP_N" ]] && break 2
         cell=$(_md_cell "${RANK_LABEL[$idx]}")
-        printf '| %d | %s | %s | `%s` | %s |\n' "$shown" "$tier" "$(_effort_of "${RANK_ID[$idx]}")" "${RANK_ID[$idx]}" "$cell"
+        printf '| %d | %s | %s | `%s` | %s |\n' "$shown" "$tier" "$(_effort_of "${RANK_ID[$idx]}")" "${RANK_ID[$idx]}" "$cell" || return 2
       done
     done
-    printf '\n'
+    printf '\n' || return 2
   elif [[ ${RANK_ID[*]+${#RANK_ID[@]}} -gt 0 ]]; then
-    printf '_Top risks hidden by --top 0. Review all checks below._\n\n'
+    printf '_Top risks hidden by --top 0. Review all checks below._\n\n' || return 2
   else
-    printf '_No warnings or failures._\n\n'
+    printf '_No warnings or failures._\n\n' || return 2
   fi
 
-  printf '## All checks\n\n'
-  printf '| status | id | finding | action |\n|--------|----|---------|--------|\n'
+  printf '## All checks\n\n' || return 2
+  printf '| status | id | finding | action |\n|--------|----|---------|--------|\n' || return 2
   n="${ROW_ID[*]+${#ROW_ID[@]}}"
   for ((i = 0; i < n; i++)); do
     st="${ROW_STATUS[$i]}"
@@ -6974,9 +7008,9 @@ emit_markdown_report() {
     *) icon="SKIP" ;;
     esac
     cell=$(_md_cell "${ROW_LABEL[$i]}")
-    printf '| %s | %s | %s | %s |\n' "$icon" "$(_md_cell "${ROW_ID[$i]}")" "$cell" "$(_md_cell "${ROW_HINT[$i]}")"
+    printf '| %s | %s | %s | %s |\n' "$icon" "$(_md_cell "${ROW_ID[$i]}")" "$cell" "$(_md_cell "${ROW_HINT[$i]}")" || return 2
   done
-  printf '\n---\n_Generated by mac-posture-audit %s · profile `%s` · read-only._\n' "$SCRIPT_VERSION" "$PROFILE"
+  printf '\n---\n_Generated by mac-posture-audit %s · profile `%s` · read-only._\n' "$SCRIPT_VERSION" "$PROFILE" || return 2
 }
 
 # run_trend — v1.4 --trend: read-only longitudinal view over stored snapshots.
@@ -6984,11 +7018,13 @@ emit_markdown_report() {
 # checks improved or regressed. No scan, no writes. Exits.
 run_trend() {
   local dir file n first last oldmap newmap ids out
+  local old_profile new_profile profile_changed=false
   local LC_ALL=C
+  trap '' PIPE
   local -a files=()
   dir="${MSA_HISTORY_DIR:-$HOME/.mac-posture-audit/history}"
   if [[ ! -d "$dir" ]]; then
-    printf 'No snapshot history at %s — create snapshots with --snapshot first.\n' "$(_terminal_text "$dir")"
+    printf 'No snapshot history at %s — create snapshots with --snapshot first.\n' "$(_terminal_text "$dir")" || exit 2
     exit 0
   fi
   # A shell array preserves spaces and newlines in a user-selected history
@@ -6999,17 +7035,24 @@ run_trend() {
   n="${files[*]+${#files[@]}}"
   n=${n:-0}
   if [[ "$n" -lt 2 ]]; then
-    printf 'Need at least 2 snapshots in %s for a trend (found %d).\n' "$(_terminal_text "$dir")" "$n"
+    printf 'Need at least 2 snapshots in %s for a trend (found %d).\n' "$(_terminal_text "$dir")" "$n" || exit 2
     exit 0
   fi
   first="${files[0]}"
   last="${files[$((n - 1))]}"
   # Check both parser exit codes before showing any conclusion. Process
   # substitution would hide failures and could falsely report no changes.
-  oldmap=$(_diff_parse_rows oldest <"$first") || exit 2
-  newmap=$(_diff_parse_rows newest <"$last") || exit 2
+  oldmap=$(_diff_parse_rows oldest with-profile <"$first") || exit 2
+  newmap=$(_diff_parse_rows newest with-profile <"$last") || exit 2
+  old_profile=${oldmap%%$'\n'*}
+  new_profile=${newmap%%$'\n'*}
+  oldmap=${oldmap#"$old_profile"}
+  newmap=${newmap#"$new_profile"}
+  if [[ "$old_profile" != unknown && "$new_profile" != unknown && "$old_profile" != "$new_profile" ]]; then
+    profile_changed=true
+  fi
   ids=$(printf '%s\n%s\n' "$oldmap" "$newmap" | awk 'NF {print $1}' | LC_ALL=C sort -u)
-  out=$(printf '%s\n' "$oldmap" '#CURRENT' "$newmap" '#IDS' "$ids" | awk '
+  out=$(printf '%s\n' "$oldmap" '#CURRENT' "$newmap" '#IDS' "$ids" | awk -v profile_changed="$profile_changed" '
     mode == 0 && $0 == "#CURRENT" { mode = 1; next }
     mode == 1 && $0 == "#IDS" { mode = 2; next }
     NF == 0 { next }
@@ -7022,21 +7065,30 @@ run_trend() {
       else if (c == "") { removed++; line = "  removed    " id ": was " p }
       else if (p == "skip" || c == "skip") {
         coverage++; line = "  coverage   " id ": " p " -> " c
+      } else if (profile_changed == "true") {
+        unclassified++; line = "  changed    " id ": " p " -> " c
       } else if ((p == "fail" && (c == "warn" || c == "pass")) || (p == "warn" && c == "pass")) {
         improved++; line = "  improved   " id ": " p " -> " c
       } else { regressed++; line = "  regressed  " id ": " p " -> " c }
       details = details line "\n"
     }
     END {
-      printf "Improved: %d   Regressed: %d   Coverage changes: %d   Added: %d   Removed: %d\n", improved, regressed, coverage, added, removed
+      if (profile_changed == "true") printf "Unclassified status changes: %d   ", unclassified
+      else printf "Improved: %d   Regressed: %d   ", improved, regressed
+      printf "Coverage changes: %d   Added: %d   Removed: %d\n", coverage, added, removed
       if (details != "") printf "\n%s", details
       else print "\nNo status changes between oldest and newest snapshot."
     }
   ') || exit 2
 
-  printf 'Posture trend — %d snapshots in %s\n' "$n" "$(_terminal_text "$dir")"
-  printf '  oldest: %s\n  newest: %s\n\n' "$(_terminal_text "${first##*/}")" "$(_terminal_text "${last##*/}")"
-  printf '%s\n' "$out"
+  printf 'Posture trend — %d snapshots in %s\n' "$n" "$(_terminal_text "$dir")" || exit 2
+  printf '  oldest: %s\n  newest: %s\n\n' "$(_terminal_text "${first##*/}")" "$(_terminal_text "${last##*/}")" || exit 2
+  if $profile_changed; then
+    printf 'Profiles differ (%s → %s). Status changes have no improvement or regression classification.\n' "$old_profile" "$new_profile" || exit 2
+  elif [[ "$old_profile" == unknown || "$new_profile" == unknown ]]; then
+    printf '%s\n' 'At least one snapshot profile is unknown. Status changes may reflect different profiles.' || exit 2
+  fi
+  printf '%s\n' "$out" || exit 2
 
   exit 0
 }
@@ -7048,34 +7100,40 @@ emit_summary() {
   if [[ -n "${DIFF_PATH:-}" ]]; then
     emit_diff
   fi
+  # Let failed pipe writes return an error to the report writer.
+  trap '' PIPE
   # v1.4: Markdown report (REPORT_FORMAT is set with MODE=json so per-row text
   # and section banners are suppressed during the run). Checked before the JSON
   # branch since --report md forces MODE=json internally.
   if [[ -n "${REPORT_FORMAT:-}" ]]; then
-    emit_markdown_report
+    emit_markdown_report || exit 2
     maybe_write_snapshot || exit 2
     [[ "$FAIL_N" -gt 0 ]] && exit 1 || exit 0
   fi
 
   if [[ "$MODE" == "json" ]]; then
-    _build_json_document
+    _build_json_document || exit 2
     maybe_write_snapshot || exit 2
-    ${SUMMARY_LINE:-false} && _emit_summary_line
+    if ${SUMMARY_LINE:-false}; then
+      _emit_summary_line >&2 || exit 2
+    fi
     [[ "$FAIL_N" -gt 0 ]] && exit 1 || exit 0
   fi
 
-  echo
-  printf "%s━━━ Summary ━━━%s\n" "$BOLD" "$NC"
-  printf "  %s✅ Pass:%s  %d\n" "$GREEN" "$NC" "$PASS_N"
-  printf "  %s⚠️  Warn:%s  %d\n" "$YELLOW" "$NC" "$WARN_N"
-  printf "  %s❌ Fail:%s  %d\n" "$RED" "$NC" "$FAIL_N"
-  printf "  %s⏭  Skip:%s  %d  %s(checks not applicable / require sudo / unreadable)%s\n" "$DIM" "$NC" "$SKIP_N" "$DIM" "$NC"
+  echo || exit 2
+  printf "%s━━━ Summary ━━━%s\n" "$BOLD" "$NC" || exit 2
+  printf "  %s✅ Pass:%s  %d\n" "$GREEN" "$NC" "$PASS_N" || exit 2
+  printf "  %s⚠️  Warn:%s  %d\n" "$YELLOW" "$NC" "$WARN_N" || exit 2
+  printf "  %s❌ Fail:%s  %d\n" "$RED" "$NC" "$FAIL_N" || exit 2
+  printf "  %s⏭  Skip:%s  %d  %s(checks not applicable / require sudo / unreadable)%s\n" "$DIM" "$NC" "$SKIP_N" "$DIM" "$NC" || exit 2
 
   emit_decision_layer
 
-  echo
-  printf "%sDone. Re-run after each change to track progress.%s\n" "$DIM" "$NC"
-  ${SUMMARY_LINE:-false} && _emit_summary_line
+  echo || exit 2
+  printf "%sDone. Re-run after each change to track progress.%s\n" "$DIM" "$NC" || exit 2
+  if ${SUMMARY_LINE:-false}; then
+    _emit_summary_line || exit 2
+  fi
   maybe_write_snapshot || exit 2
 
   [[ "$FAIL_N" -gt 0 ]] && exit 1 || exit 0
@@ -7463,6 +7521,8 @@ main() {
   detect_runtime
   init_colors
   load_exposure_catalog
+  # Terminal mode streams before the final report writer runs.
+  trap 'exit 2' PIPE
   print_header
   run_all_sections
   emit_summary

@@ -2,6 +2,12 @@
 
 load '../helpers'
 
+setup() {
+  mkdir -p "$BATS_TEST_TMPDIR/home" "$BATS_TEST_TMPDIR/apps"
+  export HOME="$BATS_TEST_TMPDIR/home"
+  APP_ROOTS=("$BATS_TEST_TMPDIR/apps")
+}
+
 @test "Time Machine reports missing destinations and missing latest backup" {
   load_script
   mock_cli_script tmutil '#!/usr/bin/env bash
@@ -153,4 +159,88 @@ exit 1'
   section_18_backups
 
   assert_recorded pass "All 2 Time Machine destinations are encrypted"
+}
+
+mock_latest_backup() {
+  export LATEST_BACKUP="$1" LATEST_BACKUP_STATUS="${2:-0}"
+  mock_cli_script tmutil '#!/usr/bin/env bash
+case "$1" in
+  destinationinfo) cat "$FIXTURE_ROOT/tmutil/destination.txt" ;;
+  latestbackup) printf "%s\n" "$LATEST_BACKUP"; exit "$LATEST_BACKUP_STATUS" ;;
+  *) exit 1 ;;
+esac'
+  mock_cli_script defaults '#!/usr/bin/env bash
+exit 1'
+}
+
+@test "configured destination and installed app cannot verify recovery" {
+  load_script
+  mkdir -p "${APP_ROOTS[0]}/Backblaze.app"
+  mock_latest_backup "No backups found." 1
+
+  section_18_backups
+
+  [[ "$(_status_of backup.tm.destination)" == pass ]]
+  [[ "$(_status_of backup.tm.recency)" == skip ]]
+  assert_recorded skip "Offsite backup unverified"
+  assert_recorded warn "no completed backup verified"
+  [[ "$(_build_json_document)" == *'"offsite":false,"offsite_app_detected":true'* ]]
+}
+
+@test "unrecognized Time Machine timestamp leaves recovery unverified" {
+  load_script
+  mock_latest_backup "/Volumes/Backups/Backups.backupdb/fixture/Latest"
+
+  section_18_backups
+
+  [[ "$(_status_of backup.tm.recency)" == skip ]]
+  assert_recorded warn "no completed backup verified"
+}
+
+@test "failed Time Machine probe cannot confirm a backup from its output" {
+  load_script
+  mock_latest_backup "/Volumes/Backups/Backups.backupdb/fixture/$(date +%Y-%m-%d-%H%M%S)" 1
+
+  section_18_backups
+
+  [[ "$(_status_of backup.tm.recency)" == skip ]]
+  assert_recorded warn "no completed backup verified"
+}
+
+@test "completed Time Machine backup with cloud sync still requires offsite verification" {
+  load_script
+  mkdir -p "$HOME/Library/Mobile Documents/com~apple~CloudDocs"
+  mock_latest_backup "/Volumes/Backups/Backups.backupdb/fixture/$(date -v-1d +%Y-%m-%d-%H%M%S)"
+
+  section_18_backups
+
+  [[ "$(_status_of backup.tm.recency)" == pass ]]
+  assert_recorded warn "completed Time Machine backup found. Offsite copy unverified."
+  [[ "$(_build_json_document)" == *'"time_machine":true,"time_machine_recency":"recent"'* ]]
+}
+
+@test "stale Time Machine backup cannot establish current recovery" {
+  load_script
+  mock_latest_backup "/Volumes/Backups/Backups.backupdb/fixture/$(date -v-9d +%Y-%m-%d-%H%M%S)"
+
+  section_18_backups
+
+  [[ "$(_status_of backup.tm.recency)" == fail ]]
+  assert_recorded warn "Time Machine backup is stale"
+  [[ "$(_build_json_document)" == *'"time_machine":false,"time_machine_recency":"stale"'* ]]
+}
+
+
+@test "Time Machine accepts APFS backup names and mounted paths" {
+  load_script
+  local stamp
+  stamp=$(date -v-1d +%Y-%m-%d-%H%M%S)
+  mock_latest_backup "com.apple.TimeMachine.$stamp.backup"
+  section_18_backups
+  [[ "$(_status_of backup.tm.recency)" == pass ]]
+
+  reset_state
+  mock_latest_backup "/Volumes/.timemachine/fixture/$stamp.backup/$stamp.backup"
+  section_18_backups
+  [[ "$(_status_of backup.tm.recency)" == pass ]]
 }

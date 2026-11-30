@@ -77,7 +77,7 @@ Checks that emit evidence today (the representative first set; more will follow)
 | `system.filevault.on` | `probe` (string), `state` (`on`/`off`/`unknown`) |
 | `ssh.posture` | `key_state` (`none`/`encrypted`/`unencrypted`/`unknown`), `external_agent` (bool) |
 | `supply.posture` | `managers_running_scripts` (int 0–3, observed user-configuration gaps), `policy_scope: "user_config"`, `policy_unknown` (bool), `effective_policy_verified: false`; `scanner_present` (bool for a known inventory result), otherwise `scanner_state: "unknown"` |
-| `backup.recovery_path` | `time_machine` (bool), `offsite` (bool), `icloud_drive` (bool) |
+| `backup.recovery_path` | `time_machine` (completed backup within the recency threshold), `time_machine_recency` (`recent`/`aging`/`stale`/`unknown`), `time_machine_destination` (check status), `offsite` (verified secondary backup; currently always false), `offsite_app_detected` (bool), `icloud_drive` (local folder detected) |
 
 A missing boolean on an unknown probe is not `false`. Package-manager evidence describes user configuration, not the effective policy after project settings and environment overrides.
 
@@ -125,10 +125,10 @@ ssh.keys.unencrypted        warn → pass   (resolved)
 - av.engine.detected                       (removed in current run)
 ```
 
-Exit code: `0` if no diffs, `1` if any diff, `2` on error (file missing, parse error). Save a `--json --quick --redact` report, then compare it with `--diff`. Saving a report can exit `1` when failures are found; do not treat that exit code as a missing report. `--diff` cannot be combined with `--snapshot` or `--report`.
+Exit code: `0` if no diffs, `1` if any diff, `2` on error (missing file, parse error, or write error). Save a `--json --quick --redact` report, then compare it with `--diff`. Saving a report can exit `1` when failures are found; do not treat that exit code as a missing report. `--diff` cannot be combined with `--snapshot` or `--report`.
 
 ## Input limits and verification coverage
 
-Diff and trend accept UTF-8 JSON up to 8 MiB, 10,000 result rows, 250,000 total JSON values (including objects and arrays), and 64 levels of nesting. The parser uses bounded input chunks and a value limit to control work on large metadata and collections. It rejects duplicate object keys, duplicate IDs, malformed strings, trailing data, and NUL escapes, without emitting partial results. Results need not be the final root member. A `skip` transition indicates a change in verification coverage; it is not proof of an improvement or regression.
+Diff and trend accept UTF-8 JSON up to 8 MiB, 10,000 result rows, 250,000 total JSON values (including objects and arrays), and 64 levels of nesting. The parser uses bounded input chunks and a value limit to control work on large metadata and collections. It rejects duplicate object keys, duplicate IDs, malformed strings, trailing data, and NUL escapes, without emitting partial results. Results need not be the final root member. A `skip` transition indicates a change in verification coverage; it is not proof of an improvement or regression. Diff and trend flag different saved profiles and report their severity changes without classifying them as improvements or regressions. Older reports without profile metadata still compare, with an unknown-profile notice.
 
 The HTML companion applies its own shape and count validation, including a 16 MiB input limit, 10,000 rows, and 65,536 characters per text field. It rejects an inconsistent summary. An empty `top_risks` array can mean that `--top 0` hides the list; use the summary and full result rows to assess findings.

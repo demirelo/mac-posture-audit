@@ -224,6 +224,37 @@ JSON
   DIFF_PATH="$PREV"
   run emit_diff
   [ "$status" -eq 1 ]
-  [[ "$output" == '? fixture.id'* ]]
+  [[ "$output" == *'Previous report profile is unknown'* ]]
+  [[ "$output" == *$'\n? fixture.id'* ]]
   [[ "$output" == *'fail -> skip'* ]]
+}
+
+@test "diff reports status changes across profiles without a regression marker" {
+  printf '%s\n' '{"results":[{"id":"ext.wallet","status":"warn"}],"executive_verdict":{"profile":"normal"}}' >"$PREV"
+  build_current_helpers
+  PROFILE=web3
+  warn "Wallet present" "" ext.wallet
+  DIFF_PATH="$PREV"
+
+  run emit_diff
+
+  [[ "$status" -eq 1 ]]
+  [[ "$output" == *'Profiles differ (normal → web3)'* ]]
+  [[ "$output" == *'~ ext.wallet'*'warn -> fail'* ]]
+}
+
+write_diff_to_closed_stdout() {
+  emit_diff 1>&-
+}
+
+@test "diff reports a write error separately from status changes" {
+  printf '%s\n' '{"results":[{"id":"fixture.id","status":"pass"}],"executive_verdict":{"profile":"normal"}}' >"$PREV"
+  build_current_helpers
+  warn "Fixture check changed" "" fixture.id
+  DIFF_PATH="$PREV"
+
+  run write_diff_to_closed_stdout
+
+  [[ "$status" -eq 2 ]]
+  [[ "$output" == *'write error'* ]]
 }

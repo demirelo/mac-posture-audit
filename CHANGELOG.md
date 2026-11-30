@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.1] - 2026-11-30
+
+- Require evidence of a completed Time Machine backup. Report installed backup tools and iCloud Drive as signals for manual verification.
+- Skip exposure catalog checks with zero usable indicators for their category.
+- Preserve findings from readable MCP configs and mark absence claims as unverified when inspection is incomplete.
+- Send the JSON-mode summary line to stderr. Return exit `2` on report write errors.
+- Flag profile changes in diff and trend before classifying severity changes.
+- Keep the home path masked when newer Bash versions run the audit.
+
 ## [1.7.0] - 2026-10-15
 
 Security, privacy, and reliability release with macOS 27 support.

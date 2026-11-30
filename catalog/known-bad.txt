@@ -1,19 +1,14 @@
-# mac-posture-audit exposure catalog — maintained deny-list (v1.4 feed)
+# mac-posture-audit exposure catalog template
 #
-# This file ships SEPARATELY from the audit script on purpose: a new wallet-
-# drainer extension id or a compromised npm/MCP release can be added here and
-# distributed via `git pull` without rev'ing (or re-reviewing) the scanner. Use
-# it with:
-#
-#     ./mac-posture-audit.sh --exposure-catalog catalog/known-bad.txt
+# Fill a local copy with indicators from a trusted source, then pass that file
+# to --exposure-catalog.
 #
 # Format — one entry per line, pipe-separated. Blank lines and lines starting
 # with `#` are ignored:
 #
 #     category|name|severity[|advisory-id]
 #
-# Categories:  browser_extension_id · editor_extension · mcp_server ·
-#              mcp_package · app_bundle_id · brew_formula
+# Categories:  browser_extension_id · editor_extension · mcp_server
 # Severity:    info (surfaces as skip) · warn · critical (surfaces as fail)
 # Matching:    case-insensitive on `name`. Unknown categories/severities are
 #              ignored (forward-compatible).

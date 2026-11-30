@@ -105,18 +105,17 @@ Combines DoH/DoT live state, NextDNS profile, other DoH/DoT profiles, and VPN st
 
 ### 3.2 Backup desert → `backup.recovery_path`
 
-Combines `backup.tm.destination` + `backup.tm.recency` + `backup.offsite` + iCloud Drive presence. Stale TM (>7d) doesn't count as a source.
+Reports Time Machine configuration and the most recent completed backup the audit can verify. A backup app or iCloud Drive folder shows a possible secondary copy. Check the last completed offsite backup and test a restore to verify recovery. Time Machine backups older than seven days are marked stale.
 
 Related individual check: **`backup.tm.encrypted`** answers a different question — *is the existing TM destination encrypted at rest?* An unencrypted TM drive is a full-disk image readable by anyone who walks off with the drive, so it silently defeats FileVault for the backup data. Default `warn`; `--profile paranoid` escalates to `fail`. Skips when no destination is configured (covered by `backup.recovery_path`) or when the running `tmutil` is old enough that it doesn't expose the `Encrypted` field. When surfacing the backup story to a user, treat `backup.recovery_path` (do they *have* a backup) and `backup.tm.encrypted` (is the backup *itself* safe) as a paired narrative.
 
-iCloud Drive is treated as a *partial* source — it covers `~/Documents` + `~/Desktop` (only if the user opted into "Desktop & Documents Folders"), Photos, and iCloud-aware app data. It does NOT cover `/Applications`, `~/Dev`, brew installs, system state, or anything outside iCloud-aware containers. Deletes propagate (no ransomware resilience). Versioning is ≤30 days. End-to-end encryption requires Advanced Data Protection turned on.
+An iCloud Drive folder indicates possible file sync. Inspect which folders
+sync and confirm that you can restore the files you need.
 
-- Pass = TM + offsite both present, or one full source paired with iCloud Drive.
-- Warn = single full source (TM or offsite) — second source recommended.
-- Warn = iCloud Drive only — *partial* recovery; hint explicitly enumerates what's not covered and the ADP requirement.
-- **Fail = no source at all — disk loss is unrecoverable**, with a hint that iCloud Drive alone is not a backup.
-
-Note: "iCloud Backup" (the iPhone feature) does not apply to Macs. iCloud Drive sync is the relevant signal.
+- **Warn** when Time Machine shows a completed backup within seven days. Verify offsite coverage separately.
+- **Warn** when the last completed Time Machine backup is older than seven days. Run a new backup and check any offsite copy.
+- **Warn** when the audit cannot verify a completed backup and detects a possible backup or sync signal, or cannot check the Time Machine destination.
+- **Fail** when Time Machine reports no destination and the audit finds no other backup or sync signal. Verify any backup outside the audit's coverage.
 
 ### 3.3 Wallet exposure on main user → `users.crypto_isolation_indicator`
 

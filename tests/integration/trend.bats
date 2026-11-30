@@ -60,3 +60,30 @@ JSON
   [ "$status" -eq 0 ]
   [[ "$output" == *'No status changes'* ]]
 }
+
+@test "trend leaves severity changes unclassified when profiles differ" {
+  printf '%s\n' '{"results":[{"id":"ext.wallet","status":"warn"}],"executive_verdict":{"profile":"normal"}}' >"$MSA_HISTORY_DIR/posture-20260101-000000.json"
+  printf '%s\n' '{"executive_verdict":{"profile":"web3"},"results":[{"id":"ext.wallet","status":"fail"}]}' >"$MSA_HISTORY_DIR/posture-20260201-000000.json"
+
+  run run_trend
+
+  [[ "$status" -eq 0 ]]
+  [[ "$output" == *'Profiles differ (normal → web3)'* ]]
+  [[ "$output" == *'Unclassified status changes: 1'* ]]
+  [[ "$output" == *'ext.wallet: warn -> fail'* ]]
+  [[ "$output" != *'Regressed:'* ]]
+}
+
+write_trend_to_closed_stdout() {
+  run_trend 1>&-
+}
+
+@test "trend returns exit 2 when report output fails" {
+  printf '%s\n' '{"results":[],"executive_verdict":{"profile":"normal"}}' >"$MSA_HISTORY_DIR/posture-20260101-000000.json"
+  cp "$MSA_HISTORY_DIR/posture-20260101-000000.json" "$MSA_HISTORY_DIR/posture-20260201-000000.json"
+
+  run write_trend_to_closed_stdout
+
+  [[ "$status" -eq 2 ]]
+  [[ "$output" == *'write error'* ]]
+}
