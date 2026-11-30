@@ -83,8 +83,8 @@ add_rank() {
   PASS_N=90
   run emit_decision_layer
   [[ "$output" == *"Executive Verdict"* ]]
-  [[ "$output" == *"Strong baseline: 90 pass, 0 fail."* ]]
-  [[ "$output" == *"No outstanding risks for the normal profile."* ]]
+  [[ "$output" == *"No failures detected: 90 pass, 0 warn, 0 skip. Skipped checks remain unverified."* ]]
+  [[ "$output" == *"No warnings or failures detected for the normal profile."* ]]
   [[ "$output" == *"Action priority: none"* ]]
   [[ "$output" != *"Top risks to address"* ]]
   [[ "$output" != *"URGENT"* ]]

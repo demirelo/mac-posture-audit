@@ -104,8 +104,8 @@ Run the audit as your normal user. Whole-script root execution is rejected. With
 | `--redact` | Mask hostname, emails, usernames, resolver IPs, `$HOME` paths, and brand names. Use when sharing. |
 | `--profile NAME` | Severity calibration: `normal` (default), `web3`, `paranoid`, `developer`, `founder`, `journalist`. `--profile auto` detects signals, recommends a profile, and exits. See [Profiles](#profiles). |
 | `--diff PATH` | Compare against a saved `--json` run; print one line per id whose status changed. |
-| `--exposure-catalog PATH` | Load a deny-list of known-bad extension/MCP/brew/bundle IDs. See [Exposure catalogs](#exposure-catalogs). |
-| `--summary-line` | Append one parseable summary line: `… pass=N warn=N fail=N skip=N`. Combines with `--json`. |
+| `--exposure-catalog PATH` | Load a deny-list of known-bad browser extension, editor extension, and MCP server IDs. See [Exposure catalogs](#exposure-catalogs). |
+| `--summary-line` | Print a parseable summary line with pass, warn, fail, and skip counts. With `--json`, the line goes to stderr. |
 | `--top N` | Cap the "Top risks to address" list to N items (0–1000; default 7). `--top 0` hides the list but keeps the Executive Verdict. |
 | `--explain ID` | Print the threat rationale + per-profile severity for one check id (e.g. `chain.fake_interview`) and exit, without scanning. |
 | `--report md` | Render a shareable Markdown report (Executive Verdict + Top risks + full results table) instead of the terminal report. Honors `--redact`. |
@@ -201,7 +201,7 @@ The audit is read-only by default, but a few opt-in companions make the report p
 
 `--trend` reports improvements, regressions, added and removed checks, and changes in verification coverage. A change to `skip` does not count as an improvement. Invalid history data exits `2`.
 
-`tools/render_report.py` is an optional Python 3 companion with no third-party dependencies. Its `--output` option creates a new private file and refuses existing files and symlinks. On macOS it removes inherited ACLs from that new file before writing. It validates report fields and counts, escapes HTML, and uses no external assets. Python is not required by the audit script. Reports remain sensitive after redaction; review them before sharing. For a maintained deny-list, point `--exposure-catalog` at [`catalog/known-bad.txt`](catalog/known-bad.txt) and refresh it via `git pull`.
+`tools/render_report.py` is an optional Python 3 companion with no third-party dependencies. Its `--output` option creates a new private file and refuses existing files and symlinks. On macOS it removes inherited ACLs from that new file before writing. It validates report fields and counts, escapes HTML, and uses no external assets. Python is not required by the audit script. Reports remain sensitive after redaction; review them before sharing. Use [`catalog/known-bad.txt`](catalog/known-bad.txt) as a template for a catalog from a source you trust. It contains zero live indicators.
 
 ### Exposure catalogs
 
@@ -214,9 +214,9 @@ editor_extension|malicious.publisher|warn|advisory-2026-042
 mcp_server|untrusted-remote-mcp|critical|campaign-x-2026
 ```
 
-- **Categories**: `browser_extension_id`, `editor_extension`, `mcp_server`, `mcp_package`, `app_bundle_id`, `brew_formula`.
+- **Categories**: `browser_extension_id`, `editor_extension`, `mcp_server`.
 - **Severity**: `info` (→ `skip`), `warn`, `critical` (→ `fail`).
-- Matching is case-insensitive on the name; unknown categories/severities are silently dropped; an unreadable catalog exits `2`.
+- Names match without regard to case. The audit ignores unknown categories and severities. A check with zero usable entries for its category reports `skip`. An unreadable catalog exits `2`.
 
 The pipe-delimited format is heuristic by design — bash 3.2 portability ruled out a JSON parser, and a flat file is trivially hand-editable or generable from any threat-intel feed. The *collector* (this script, stable) / *threat-intel* (the catalog, versioned independently) split is borrowed from [perplexityai/bumblebee](https://github.com/perplexityai/bumblebee).
 

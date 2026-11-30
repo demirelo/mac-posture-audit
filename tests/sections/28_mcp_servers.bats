@@ -335,3 +335,42 @@ write_catalog() {
   _check_mcp_servers
   assert_recorded warn "appear filesystem-capable"
 }
+
+@test "unreadable MCP configs cannot produce clean check results" {
+  load_script
+  isolate_home
+  local cfg="$BATS_TEST_TMPDIR/invalid.json"
+  printf '%s\n' '{not valid JSON' >"$cfg"
+  MCP_CONFIG_PATHS=("$cfg")
+  write_catalog "$BATS_TEST_TMPDIR/catalog.txt" "mcp_server|example|critical"
+
+  _check_mcp_servers
+
+  [[ "$PASS_N" -eq 0 ]]
+  [[ "$SKIP_N" -eq 7 ]]
+  assert_recorded skip "none could be inspected"
+}
+
+@test "partial MCP inspection preserves confirmed findings and skips absence claims" {
+  load_script
+  isolate_home
+  local bad="$BATS_TEST_TMPDIR/invalid.json" good="$BATS_TEST_TMPDIR/valid.json"
+  printf '%s\n' '{not valid JSON' >"$bad"
+  write_mcp_config "$good" '{"mcpServers":{"fixture":{"url":"https://example.com/mcp"}}}'
+  MCP_CONFIG_PATHS=("$bad" "$good")
+  write_catalog "$BATS_TEST_TMPDIR/catalog.txt" "mcp_server|other|critical"
+
+  _check_mcp_servers
+
+  [[ "$(_status_of mcp.servers.remote_http)" == warn ]]
+  [[ "$(_status_of mcp.servers.unpinned)" == skip ]]
+  [[ "$(_status_of mcp.servers.filesystem_capable)" == skip ]]
+  [[ "$(_status_of mcp.servers.webhook_destination)" == skip ]]
+  [[ "$(_status_of mcp.servers.suspicious)" == skip ]]
+  assert_recorded skip "1 of 2 configs inspected"
+
+  # A verified remote MCP server remains a known surface for composites.
+  warn "Registry credentials detected" "" supply.registry_credentials.present
+  _check_attack_chains
+  [[ "$(_status_of chain.agent_supply_chain)" == warn ]]
+}

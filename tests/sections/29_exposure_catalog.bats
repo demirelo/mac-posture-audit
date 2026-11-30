@@ -162,3 +162,23 @@ write_catalog() {
   run _catalog_match "mcp_server" "anything"
   [[ -z "$output" ]]
 }
+
+@test "bundled catalog provides no indicator coverage for any inventory" {
+  load_script
+  BROWSER_EXT_CHROMIUM_ROOTS=("Chrome|$BATS_TEST_TMPDIR/chrome")
+  BROWSER_EXT_FIREFOX_ROOTS=("Firefox|$BATS_TEST_TMPDIR/firefox")
+  EDITOR_EXT_ROOTS=("vscode|$BATS_TEST_TMPDIR/editor")
+  local cfg="$BATS_TEST_TMPDIR/mcp.json"
+  printf '%s\n' '{"mcpServers":{"fixture":{"command":"local"}}}' >"$cfg"
+  MCP_CONFIG_PATHS=("$cfg")
+  EXPOSURE_CATALOG_PATH="$REPO_ROOT/catalog/known-bad.txt"
+  load_exposure_catalog
+
+  _check_browser_extensions_inventory
+  _check_editor_extensions
+  _check_mcp_servers
+
+  [[ "$(_status_of browser.extensions.suspicious)" == skip ]]
+  [[ "$(_status_of dev.editor_extensions.suspicious)" == skip ]]
+  [[ "$(_status_of mcp.servers.suspicious)" == skip ]]
+}
