@@ -162,7 +162,7 @@ jobs:
           # This job does not execute scripts from the release source.
           git archive --format=tar --prefix="${dist}/" "$SOURCE_SHA" \
             mac-posture-audit.sh README.md LICENSE SECURITY.md CHANGELOG.md \
-            docs tools scripts/check-read-only.sh | gzip -n > "$asset"
+            docs tools scripts/check-read-only.sh scripts/benchmark-reports.py | gzip -n > "$asset"
           shasum -a 256 "$asset" > "${asset}.sha256"
           printf 'asset=%s\n' "$asset" >> "$GITHUB_OUTPUT"
 

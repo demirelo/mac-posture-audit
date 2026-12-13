@@ -102,3 +102,16 @@ echo "unsupported policy format"'
   [ "$(_status_of boot.secure.full)" = skip ]
   [ "$(_status_of boot.kexts.disabled)" = skip ]
 }
+
+@test "pipefail preserves an early match in output larger than the pipe buffer" {
+  load_script
+  mock_cli_script csrutil '#!/bin/bash
+echo "System Integrity Protection status: enabled."
+printf "%1048576s\n" end'
+  mock_cli spctl spctl/enabled.txt
+  mock_cli fdesetup fdesetup/on.txt
+
+  section_01_system_integrity
+
+  assert_recorded pass "SIP (System Integrity Protection) is enabled"
+}

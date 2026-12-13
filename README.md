@@ -40,6 +40,7 @@ umask 077
 ```
 
 The renderer refuses an existing output path. Use a new filename for each run.
+[Compare two saved reports](#compare-saved-reports) to see which checks changed.
 No real host report is needed for CI; tests and fuzzing use synthetic inputs.
 
 ## Inspect before running
@@ -201,9 +202,39 @@ The audit is read-only by default, but a few opt-in companions make the report p
 
 `--trend` reports improvements, regressions, added and removed checks, and changes in verification coverage. A change to `skip` does not count as an improvement. Invalid history data exits `2`.
 
-`tools/render_report.py` is an optional Python 3 companion with no third-party dependencies. Its `--output` option creates a new private file and refuses existing files and symlinks. On macOS it removes inherited ACLs from that new file before writing. It validates report fields and counts, escapes HTML, and uses no external assets. Python is not required by the audit script. Reports remain sensitive after redaction; review them before sharing. Use [`catalog/known-bad.txt`](catalog/known-bad.txt) as a template for a catalog from a source you trust. It contains zero live indicators.
+### Compare saved reports
+
+Open the HTML file to review ranked findings, suggested actions and effort estimates.
+Under **All checks**, select a status to filter the list. Use the arrow keys to switch
+filters. Printing includes every check. The report needs no JavaScript or external assets.
+
+To compare two JSON files from the same Mac, give the earlier file to `--baseline`.
+The renderer reads both files locally. This command does not start a scan.
+
+```bash
+/usr/bin/python3 tools/render_report.py posture-current.json \
+  --baseline posture-earlier.json --output report.html
+```
+
+- **New or changed** shows current checks with a new ID or a different status.
+  A change to a label, hint or evidence alone does not count.
+- **Coverage changes** count transitions to or from `skip`. Review these separately.
+- **Removed** counts IDs that only the earlier report contains. The HTML omits
+  those IDs and all earlier labels, hints, host names and evidence.
+- **Improved and regressed** compare `pass`, `warn` and `fail` in that order.
+  If profiles differ, a profile is unknown, or visible host names differ,
+  the report leaves those changes unclassified. Redacted host names cannot
+  establish that two reports came from the same Mac.
+
+The optional renderer uses the Python standard library. It validates the input
+before creating a private output file. It refuses existing paths and symlinks.
+On macOS it removes inherited ACLs from the new file before writing.
+Review reports before you share them, even after redaction.
 
 ### Exposure catalogs
+
+Use [`catalog/known-bad.txt`](catalog/known-bad.txt) as a template for a catalog
+from a source you trust. It contains zero live indicators.
 
 `--exposure-catalog PATH` loads a deny-list of known-bad identifiers that the inventory checks (browser/editor extensions, MCP servers) consult. The catalog ships *separately from the script*, so a new wallet-drainer extension ID or compromised release can be added without rev'ing the audit:
 
@@ -279,6 +310,17 @@ fuzzing container has its own pinned runtime. On Apple silicon, use arm64 or
 universal test tools. `--check-tools` checks whether each required tool can run before any
 tests start. If a working version is already installed, put its directory first
 in `PATH`. See the [macOS 27 notes](docs/macOS-27.md) for Rosetta limits.
+
+### Benchmark report generation
+
+Run `/usr/bin/python3 scripts/benchmark-reports.py` to time JSON and Markdown
+generation for 200 synthetic results. The benchmark includes shell startup,
+row collection, ranking and formatting. It does not scan the Mac.
+The default is the median of five runs per format.
+
+To compare with an earlier version, add `--before /path/to/mac-posture-audit.sh`.
+Use a trusted local file because Bash executes it. The benchmark alternates
+the order of the two versions and stops if their output differs.
 
 ## Compatibility
 
