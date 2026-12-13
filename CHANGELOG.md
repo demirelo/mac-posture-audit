@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## [1.8.0] - 2026-12-13
 
 - Reduce shell subprocesses when recording and formatting results. Reuse encoded JSON rows for reports and snapshots.
 - Add an offline HTML comparison with `--baseline FILE`. Show status changes, coverage changes and counts of added and removed checks.
