@@ -66,7 +66,7 @@ RANK_HINT=()
 # re-parsing JSON. Cheap (~170 short strings); reset between runs in tests.
 # ROW_EVIDENCE (v1.7) holds the inner body of each row's optional `evidence`
 # object (a comma-joined list of `"key":value` pairs, or "" for none). Kept
-# index-aligned with ROW_ID so _build_json_document can emit it verbatim.
+# index-aligned with ROW_ID so _encode_json_row can emit it verbatim.
 ROW_ID=()
 ROW_STATUS=()
 ROW_LABEL=()
@@ -574,23 +574,30 @@ PROFILE_OVERRIDES=(
   "web3|chain.agent_supply_chain|warn|fail"
 )
 
-# Apply the profile severity table to a (status, id) pair. Returns the
-# possibly-rewritten status on stdout.
-_apply_profile() {
-  local status="$1" id="$2"
-  if [[ -z "$id" || "${PROFILE:-normal}" == "normal" ]]; then
-    printf '%s' "$status"
-    return
+# Report helpers normally print a value. In row loops, pass a literal name
+# of a caller-local variable to avoid forking a subshell for each field.
+# Never use a name from report data as the destination of printf -v.
+_report_value() {
+  if [[ -n "${2:-}" ]]; then
+    printf -v "$2" '%s' "$1"
+  else
+    printf '%s' "$1"
   fi
-  local prefix="${PROFILE}|${id}|${status}|"
-  local entry
-  for entry in "${PROFILE_OVERRIDES[@]}"; do
-    if [[ "$entry" == "$prefix"* ]]; then
-      printf '%s' "${entry##*|}"
-      return
-    fi
-  done
-  printf '%s' "$status"
+}
+
+# Apply the profile severity table to a (status, id) pair.
+_apply_profile() {
+  local result="$1" id="$2" prefix entry
+  if [[ -n "$id" && "${PROFILE:-normal}" != "normal" ]]; then
+    prefix="${PROFILE}|${id}|${result}|"
+    for entry in "${PROFILE_OVERRIDES[@]}"; do
+      if [[ "$entry" == "$prefix"* ]]; then
+        result="${entry##*|}"
+        break
+      fi
+    done
+  fi
+  _report_value "$result" "${3:-}"
 }
 
 # ── Risk tiering (v1.3) ─────────────────────────────────────────────────────
@@ -649,7 +656,7 @@ _profile_escalates_id() {
 # _tier_of ID STATUS — prints the action-priority tier (urgent|high|medium|low)
 # for a warn/fail row, or empty for pass/skip.
 _tier_of() {
-  local id="$1" status="$2" high_blast=false relevant=false hygiene=false
+  local id="$1" status="$2" high_blast=false relevant=false hygiene=false result=""
   if _id_matches_pattern "$id" "$HIGH_BLAST_IDS"; then
     high_blast=true
     relevant=true
@@ -658,19 +665,19 @@ _tier_of() {
   _id_matches_pattern "$id" "$LOW_TIER_IDS" && hygiene=true
   case "$status" in
   fail)
-    if $high_blast; then printf 'urgent'; else printf 'high'; fi
+    if $high_blast; then result=urgent; else result=high; fi
     ;;
   warn)
     if $relevant; then
-      printf 'high'
+      result=high
     elif $hygiene; then
-      printf 'low'
+      result=low
     else
-      printf 'medium'
+      result=medium
     fi
     ;;
-  *) printf '' ;;
   esac
+  _report_value "$result" "${3:-}"
 }
 
 # _effort_of ID — prints the remediation effort (low|medium|high) for ranking
@@ -777,7 +784,7 @@ _catalog_status_for() {
 # control-character set so any defaults/plutil/etc. value pulled into a label
 # or hint round-trips through json.loads().
 _json_escape() {
-  local s="$1" i ch escaped
+  local s="$1" i ch escaped LC_ALL=C
   s=${s//\\/\\\\}
   s=${s//\"/\\\"}
   s=${s//$'\n'/\\n}
@@ -785,33 +792,37 @@ _json_escape() {
   s=${s//$'\t'/\\t}
   s=${s//$'\b'/\\b}
   s=${s//$'\f'/\\f}
-  for ((i = 1; i < 32; i++)); do
-    case "$i" in 8 | 9 | 10 | 12 | 13) continue ;; esac
-    printf -v ch '%03o' "$i"
-    printf -v ch '%b' "\\$ch"
-    printf -v escaped '\\u%04x' "$i"
-    s=${s//"$ch"/"$escaped"}
-  done
-  printf '%s' "$s"
+  if [[ "$s" == *[[:cntrl:]]* ]]; then
+    for ((i = 1; i < 32; i++)); do
+      case "$i" in 8 | 9 | 10 | 12 | 13) continue ;; esac
+      printf -v ch '%03o' "$i"
+      printf -v ch '%b' "\\$ch"
+      printf -v escaped '\\u%04x' "$i"
+      s=${s//"$ch"/"$escaped"}
+    done
+  fi
+  _report_value "$s" "${2:-}"
 }
 
 # Display untrusted probe strings without terminal control sequences. JSON
 # retains the original data and uses JSON escaping instead.
 _terminal_text() {
-  local s="$1" i ch escaped
-  for ((i = 1; i < 32; i++)); do
-    printf -v ch '%03o' "$i"
-    printf -v ch '%b' "\\$ch"
-    case "$i" in
-    9) escaped='\t' ;;
-    10) escaped='\n' ;;
-    13) escaped='\r' ;;
-    *) printf -v escaped '\\u%04x' "$i" ;;
-    esac
-    s=${s//"$ch"/"$escaped"}
-  done
+  local s="$1" i ch escaped LC_ALL=C
+  if [[ "$s" == *[[:cntrl:]]* ]]; then
+    for ((i = 1; i < 32; i++)); do
+      printf -v ch '%03o' "$i"
+      printf -v ch '%b' "\\$ch"
+      case "$i" in
+      9) escaped='\t' ;;
+      10) escaped='\n' ;;
+      13) escaped='\r' ;;
+      *) printf -v escaped '\\u%04x' "$i" ;;
+      esac
+      s=${s//"$ch"/"$escaped"}
+    done
+  fi
   s=${s//$'\177'/\\u007f}
-  printf '%s' "$s"
+  _report_value "$s" "${2:-}"
 }
 
 # _proc_running PATTERN — returns 0 if any process matches PATTERN against
@@ -873,7 +884,7 @@ _status_of() {
 # regardless of --redact, so anything host-identifying would defeat it.
 #
 # The staging buffer is the inner body of a JSON object (`"k":v,"k2":v2`);
-# _build_json_document wraps it in braces. Current evidence uses scalar values;
+# _encode_json_row wraps it in braces. Current evidence uses scalar values;
 # the stock-shell --diff parser also handles nested JSON fields.
 _EV=""
 
@@ -887,8 +898,8 @@ _ev_append() {
 # ev KEY STRING_VALUE — stage a string-valued evidence field (value is escaped).
 ev() {
   local k v
-  k=$(_json_escape "$1")
-  v=$(_json_escape "$2")
+  _json_escape "$1" k
+  _json_escape "$2" v
   _ev_append "\"$k\":\"$v\""
 }
 
@@ -897,7 +908,7 @@ ev() {
 # is NOT quoted, so pass "true"/"false"/an integer, never free text.
 ev_raw() {
   local k
-  k=$(_json_escape "$1")
+  _json_escape "$1" k
   _ev_append "\"$k\":$2"
 }
 
@@ -914,8 +925,8 @@ _record() {
     hint="${hint//"$HOME"/$home_placeholder}"
   fi
   if [[ "$MODE" != "json" ]]; then
-    label=$(_terminal_text "$label")
-    hint=$(_terminal_text "$hint")
+    _terminal_text "$label" label
+    _terminal_text "$hint" hint
   fi
 
   # Consume and clear the evidence staging buffer up front, so exactly one row
@@ -933,7 +944,7 @@ _record() {
   [[ -n "$id" ]] && EMITTED_IDS="$EMITTED_IDS$id "
 
   # Apply --profile severity override before counters/output.
-  status=$(_apply_profile "$status" "$id")
+  _apply_profile "$status" "$id" status
 
   # Track id→status AFTER profile override so composites see what the
   # report actually showed.
@@ -976,11 +987,7 @@ _record() {
 
   # 2. JSON branch: emit row, return. Counters are already updated above.
   if [[ "$MODE" == "json" ]]; then
-    local elabel ehint eid
-    elabel=$(_json_escape "$label")
-    ehint=$(_json_escape "$hint")
-    eid=$(_json_escape "$id")
-    JSON_ROWS+=("{\"id\":\"$eid\",\"status\":\"$status\",\"label\":\"$elabel\",\"hint\":\"$ehint\"}")
+    _encode_json_row "$((${#ROW_ID[@]} - 1))"
     return
   fi
 
@@ -6691,7 +6698,7 @@ _compute_tiers() {
   TIER_LOW_N=0
   local i n="${RANK_ID[*]+${#RANK_ID[@]}}" t
   for ((i = 0; i < n; i++)); do
-    t=$(_tier_of "${RANK_ID[$i]}" "${RANK_STATUS[$i]}")
+    _tier_of "${RANK_ID[$i]}" "${RANK_STATUS[$i]}" t
     case "$t" in
     urgent) TIER_URGENT_N=$((TIER_URGENT_N + 1)) ;;
     high) TIER_HIGH_N=$((TIER_HIGH_N + 1)) ;;
@@ -6743,16 +6750,16 @@ _build_top_risks_json() {
   local n="${RANK_ID[*]+${#RANK_ID[@]}}" shown=0 tier idx t out="" eid elabel ehint eff
   for tier in urgent high medium low; do
     for ((idx = 0; idx < n; idx++)); do
-      t=$(_tier_of "${RANK_ID[$idx]}" "${RANK_STATUS[$idx]}")
+      _tier_of "${RANK_ID[$idx]}" "${RANK_STATUS[$idx]}" t
       [[ "$t" == "$tier" ]] || continue
       shown=$((shown + 1))
       [[ "$shown" -gt "$TOP_N" ]] && {
         printf '%s' "$out"
         return
       }
-      eid=$(_json_escape "${RANK_ID[$idx]}")
-      elabel=$(_json_escape "${RANK_LABEL[$idx]}")
-      ehint=$(_json_escape "${RANK_HINT[$idx]}")
+      _json_escape "${RANK_ID[$idx]}" eid
+      _json_escape "${RANK_LABEL[$idx]}" elabel
+      _json_escape "${RANK_HINT[$idx]}" ehint
       eff=$(_effort_of "${RANK_ID[$idx]}")
       [[ -n "$out" ]] && out="$out,"
       out="$out{\"rank\":$shown,\"id\":\"$eid\",\"status\":\"${RANK_STATUS[$idx]}\",\"tier\":\"$tier\",\"effort\":\"$eff\",\"label\":\"$elabel\",\"hint\":\"$ehint\"}"
@@ -6791,7 +6798,7 @@ emit_decision_layer() {
   local shown=0 idx t c line eff
   for tier in urgent high medium low; do
     for ((idx = 0; idx < n; idx++)); do
-      t=$(_tier_of "${RANK_ID[$idx]}" "${RANK_STATUS[$idx]}")
+      _tier_of "${RANK_ID[$idx]}" "${RANK_STATUS[$idx]}" t
       [[ "$t" == "$tier" ]] || continue
       shown=$((shown + 1))
       [[ "$shown" -gt "$TOP_N" ]] && return
@@ -6822,8 +6829,9 @@ _status_rank() {
 
 # _md_cell STR — make a string safe inside a Markdown table cell.
 _md_cell() {
-  local s="$1"
-  s=$(_terminal_text "$s")
+  local s cell_text
+  _terminal_text "$1" cell_text
+  s="$cell_text"
   s=${s//&/\&amp;}
   s=${s//</\&lt;}
   s=${s//>/\&gt;}
@@ -6834,28 +6842,27 @@ _md_cell() {
   s=${s//\]/\&#93;}
   s=${s//\*/\&#42;}
   s=${s//_/\&#95;}
-  printf '%s' "$s"
+  _report_value "$s" "${2:-}"
 }
 
-# _build_json_document — print the full JSON document. Built from ROW_* (the
-# full row store) so it is identical in --json and text modes; that lets
-# --snapshot write a complete JSON document even from a text-mode run.
+# Encode each stored row once, including its optional evidence. JSON mode
+# needs rows immediately for --diff. Terminal snapshots encode on demand.
+_encode_json_row() {
+  local index="$1" eid el eh extra=""
+  _json_escape "${ROW_ID[$index]}" eid
+  _json_escape "${ROW_LABEL[$index]}" el
+  _json_escape "${ROW_HINT[$index]}" eh
+  if [[ -n "${ROW_EVIDENCE[$index]:-}" ]]; then
+    extra=",\"evidence\":{${ROW_EVIDENCE[$index]}}"
+  fi
+  JSON_ROWS[$index]="{\"id\":\"$eid\",\"status\":\"${ROW_STATUS[$index]}\",\"label\":\"$el\",\"hint\":\"$eh\"$extra}"
+}
+
 _build_json_document() {
-  local JSON_BODY="" JSON_HOST JSON_MACOS JSON_ARCH JSON_VERDICT JSON_TOPRISKS JSON_TOTAL
-  local i n="${ROW_ID[*]+${#ROW_ID[@]}}" eid el eh
+  local JSON_HOST JSON_MACOS JSON_ARCH JSON_VERDICT JSON_TOPRISKS JSON_TOTAL
+  local i n="${ROW_ID[*]+${#ROW_ID[@]}}"
   for ((i = 0; i < n; i++)); do
-    eid=$(_json_escape "${ROW_ID[$i]}")
-    el=$(_json_escape "${ROW_LABEL[$i]}")
-    eh=$(_json_escape "${ROW_HINT[$i]}")
-    [[ -n "$JSON_BODY" ]] && JSON_BODY="$JSON_BODY,"
-    # Optional `evidence` object (v1.7): the staged inner body wrapped in braces,
-    # appended only when the check attached one. Additive and non-breaking —
-    # consumers that ignore it see the same id/status/label/hint row as before.
-    if [[ -n "${ROW_EVIDENCE[$i]:-}" ]]; then
-      JSON_BODY="$JSON_BODY{\"id\":\"$eid\",\"status\":\"${ROW_STATUS[$i]}\",\"label\":\"$el\",\"hint\":\"$eh\",\"evidence\":{${ROW_EVIDENCE[$i]}}}"
-    else
-      JSON_BODY="$JSON_BODY{\"id\":\"$eid\",\"status\":\"${ROW_STATUS[$i]}\",\"label\":\"$el\",\"hint\":\"$eh\"}"
-    fi
+    [[ -n "${JSON_ROWS[$i]:-}" ]] || _encode_json_row "$i"
   done
   JSON_HOST=$(_json_escape "$(redact host "$(hostname)")")
   JSON_MACOS=$(_json_escape "$MACOS_VER")
@@ -6866,11 +6873,12 @@ _build_json_document() {
     "$TIER_URGENT_N" "$TIER_HIGH_N" "$TIER_MEDIUM_N" "$TIER_LOW_N")
   JSON_TOPRISKS=$(_build_top_risks_json)
   JSON_TOTAL=$((PASS_N + WARN_N + FAIL_N + SKIP_N))
+  local IFS=,
   printf '{\n  "host":"%s","macos":"%s","arch":"%s",\n  "summary":{"pass":%d,"warn":%d,"fail":%d,"skip":%d,"total":%d},\n  "executive_verdict":%s,\n  "top_risks":[%s],\n  "results":[\n    %s\n  ]\n}\n' \
     "$JSON_HOST" "$JSON_MACOS" "$JSON_ARCH" \
     "$PASS_N" "$WARN_N" "$FAIL_N" "$SKIP_N" "$JSON_TOTAL" \
     "$JSON_VERDICT" "$JSON_TOPRISKS" \
-    "$JSON_BODY"
+    "${JSON_ROWS[*]:-}"
 }
 
 # maybe_write_snapshot — v1.4 opt-in: append a redacted JSON snapshot to the
@@ -6958,7 +6966,7 @@ _snapshot_enter_directory() {
 # are already redacted at emit time when --redact is set).
 emit_markdown_report() {
   _compute_tiers
-  local host total i n st icon cell
+  local host total i n st icon cell cell_id cell_hint
   host=$(redact host "$(hostname)")
   total=$((PASS_N + WARN_N + FAIL_N + SKIP_N))
   printf '# macOS Posture Audit\n\n' || return 2
@@ -6981,11 +6989,11 @@ emit_markdown_report() {
     local shown=0 tier idx t
     for tier in urgent high medium low; do
       for ((idx = 0; idx < ${RANK_ID[*]+${#RANK_ID[@]}}; idx++)); do
-        t=$(_tier_of "${RANK_ID[$idx]}" "${RANK_STATUS[$idx]}")
+        _tier_of "${RANK_ID[$idx]}" "${RANK_STATUS[$idx]}" t
         [[ "$t" == "$tier" ]] || continue
         shown=$((shown + 1))
         [[ "$shown" -gt "$TOP_N" ]] && break 2
-        cell=$(_md_cell "${RANK_LABEL[$idx]}")
+        _md_cell "${RANK_LABEL[$idx]}" cell
         printf '| %d | %s | %s | `%s` | %s |\n' "$shown" "$tier" "$(_effort_of "${RANK_ID[$idx]}")" "${RANK_ID[$idx]}" "$cell" || return 2
       done
     done
@@ -7007,8 +7015,10 @@ emit_markdown_report() {
     fail) icon="FAIL" ;;
     *) icon="SKIP" ;;
     esac
-    cell=$(_md_cell "${ROW_LABEL[$i]}")
-    printf '| %s | %s | %s | %s |\n' "$icon" "$(_md_cell "${ROW_ID[$i]}")" "$cell" "$(_md_cell "${ROW_HINT[$i]}")" || return 2
+    _md_cell "${ROW_LABEL[$i]}" cell
+    _md_cell "${ROW_ID[$i]}" cell_id
+    _md_cell "${ROW_HINT[$i]}" cell_hint
+    printf '| %s | %s | %s | %s |\n' "$icon" "$cell_id" "$cell" "$cell_hint" || return 2
   done
   printf '\n---\n_Generated by mac-posture-audit %s · profile `%s` · read-only._\n' "$SCRIPT_VERSION" "$PROFILE" || return 2
 }

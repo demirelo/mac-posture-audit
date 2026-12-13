@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+- Reduce shell subprocesses when recording and formatting results. Reuse encoded JSON rows for reports and snapshots.
+- Add an offline HTML comparison with `--baseline FILE`. Show status changes, coverage changes and counts of added and removed checks.
+- Show actions and effort estimates next to ranked findings. Add keyboard filters and a print view that includes all checks.
+- Add a repeatable benchmark for JSON and Markdown reports with synthetic results.
+
 ## [1.7.1] - 2026-11-30
 
 - Require evidence of a completed Time Machine backup. Report installed backup tools and iCloud Drive as signals for manual verification.

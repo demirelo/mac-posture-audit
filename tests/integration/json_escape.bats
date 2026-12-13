@@ -59,3 +59,40 @@ assert d["macos"] == 'macOS "26.0" \\beta', d["macos"]
 assert d["arch"] == 'arm64\n', d["arch"]
 PY
 }
+
+@test "repeated reports preserve evidence, empty fields and profile changes in both output modes" {
+  local mode
+  for mode in json full; do
+    reset_state
+    PROFILE=web3
+    REDACT=true
+    MODE="$mode"
+    ev note $'row "one"\nZürich'
+    ev_raw count 3
+    warn "Example $HOME/item" "Review" ext.wallet >/dev/null
+    pass "Second" test.two >/dev/null
+    _build_json_document >"$BATS_TEST_TMPDIR/first"
+    _build_json_document >"$BATS_TEST_TMPDIR/second"
+    cmp "$BATS_TEST_TMPDIR/first" "$BATS_TEST_TMPDIR/second"
+    python3 - "$BATS_TEST_TMPDIR/first" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    doc = json.load(stream)
+first, second = doc["results"]
+assert first == {"id": "ext.wallet", "status": "fail", "label": "Example ~/item",
+                 "hint": "Review", "evidence": {"note": 'row "one"\nZürich', "count": 3}}
+assert second == {"id": "test.two", "status": "pass", "label": "Second", "hint": ""}
+assert doc["top_risks"][0]["id"] == first["id"]
+assert doc["summary"]["total"] == 2
+PY
+  done
+}
+
+@test "Markdown keeps each result on one line and clears the previous hint" {
+  warn $'A|B\nC' $'Look\t<here>' test.one
+  pass 'All clear' test.two
+  run emit_markdown_report
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'| WARN | test.one | A&#124;B&#92;nC | Look&#92;t&lt;here&gt; |'* ]]
+  [[ "$output" == *'| PASS | test.two | All clear |  |'* ]]
+}
