@@ -62,6 +62,80 @@ class RenderTests(unittest.TestCase):
             self.assertNotIn(tag, ("script", "iframe", "form", "img", "link", "base"))
             self.assertFalse(set(attrs) & {"src", "href"})
 
+    def test_ranked_actions_use_the_result_hint_and_optional_effort(self):
+        doc = fixture()
+        doc["top_risks"][0].update(effort="low", hint="Conflicting text")
+        top = report.render(doc).split("<h2>All checks")[0]
+        self.assertIn("Low effort", top)
+        self.assertIn("Review it", top)
+        self.assertNotIn("Conflicting text", top)
+        for value in ("unknown", 1, [], None):
+            doc["top_risks"][0]["effort"] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "effort"):
+                report.render(doc)
+
+    def test_filters_only_offer_nonempty_views_and_default_to_all(self):
+        elements = Elements(report.render(fixture())).elements
+        radios = [attrs for tag, attrs in elements if tag == "input"]
+        self.assertEqual([item["id"] for item in radios], ["all", "fail", "pass"])
+        self.assertEqual([item["id"] for item in radios if "checked" in item], ["all"])
+        self.assertTrue(all(item["type"] == "radio" for item in radios))
+        self.assertEqual([attrs["for"] for tag, attrs in elements if tag == "label"],
+                         [item["id"] for item in radios])
+
+    def test_comparison_covers_every_transition(self):
+        levels = ("pass", "warn", "fail", "skip")
+        expected = (
+            (None, "Regressed", "Regressed", "Coverage"),
+            ("Improved", None, "Regressed", "Coverage"),
+            ("Improved", "Improved", None, "Coverage"),
+            ("Coverage", "Coverage", "Coverage", None),
+        )
+        for i, old in enumerate(levels):
+            for j, new in enumerate(levels):
+                with self.subTest(old=old, new=new):
+                    doc = {"results": [{"id": "test.id", "label": "New", "status": new}],
+                           "executive_verdict": {"profile": "normal"}}
+                    baseline = copy.deepcopy(doc)
+                    baseline["results"][0].update(status=old, label="Prior")
+                    output = report.render(doc, baseline=baseline)
+                    if old == new:
+                        self.assertIn("No check IDs or statuses changed", output)
+                        self.assertNotIn('id="changed"', output)
+                    else:
+                        self.assertIn(f"{expected[i][j]} · {old.upper()} → {new.upper()}", output)
+                        self.assertIn('id="changed"', output)
+
+    def test_mismatched_hosts_or_profiles_and_missing_profiles_are_neutral(self):
+        for changes in ({"host": "different-mac"}, {"executive_verdict": {}},
+                        {"executive_verdict": {"profile": "other"}}):
+            with self.subTest(changes=changes):
+                doc = fixture()
+                doc["host"] = "current-mac"
+                baseline = copy.deepcopy(doc)
+                baseline.update(changes)
+                baseline["results"][0]["status"] = "warn"
+                del baseline["summary"]
+                output = report.render(doc, baseline=baseline)
+                self.assertIn("Changed · WARN → PASS", output)
+                self.assertIn("unclassified", output)
+                self.assertNotIn("Improved", output)
+                self.assertNotIn("different-mac", output)
+
+    def test_baseline_only_exposes_matched_statuses_and_counts(self):
+        baseline = {"host": "private-host", "results": [
+            {"id": "test.check.one", "status": "skip", "label": "private-label", "hint": "private-hint"},
+            {"id": "private-id", "status": "fail", "label": "private-removed"},
+        ]}
+        original = copy.deepcopy(baseline)
+        output = report.render(fixture(), baseline=baseline)
+        self.assertIn("1 removed", output)
+        self.assertIn("1 added", output)
+        self.assertIn("1 coverage", output)
+        self.assertIn("New or changed · 2", output)
+        self.assertNotIn("private-", output)
+        self.assertEqual(baseline, original)
+
     def test_all_text_fields_escape_html(self):
         payload = '<script>alert("x")</script><img src=x onerror=alert(1)>&\''
         doc = fixture()
@@ -224,6 +298,26 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(result.stdout, b"")
                 self.assertIn(b"render_report: invalid input:", result.stderr)
                 self.assertNotIn(b"Traceback", result.stderr)
+
+    def test_baseline_and_current_stdin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "earlier.json"
+            path.write_text(json.dumps(fixture()), encoding="utf-8")
+            result = self.run_report(None, "--baseline", str(path))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"No check IDs or statuses changed", result.stdout)
+
+    def test_invalid_baseline_does_not_create_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "earlier.json"
+            target = Path(tmp) / "comparison.html"
+            for raw in (b"null", b"{}", b'{"results":[],"results":[]}', b"invalid"):
+                with self.subTest(raw=raw):
+                    path.write_bytes(raw)
+                    result = self.run_report(None, "--baseline", str(path), "--output", str(target))
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertFalse(target.exists())
 
     def test_cli_reads_utf8_file(self):
         with tempfile.TemporaryDirectory() as tmp:

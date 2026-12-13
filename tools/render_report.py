@@ -8,6 +8,7 @@ installed Python 3 interpreter.
 
     ./mac-posture-audit.sh --json --redact > posture.json
     python3 tools/render_report.py posture.json --output report.html
+    python3 tools/render_report.py posture.json --baseline prior.json --output changes.html
     # or pipe:
     ./mac-posture-audit.sh --json --redact | python3 tools/render_report.py --output report.html
 
@@ -20,6 +21,7 @@ Exit codes: 0 on success, 2 on input/output or usage error.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import html
 import json
 import math
@@ -34,31 +36,87 @@ MAX_ROWS = 10000
 MAX_TEXT_LENGTH = 65536
 
 CSS = """
-:root { color-scheme: light dark; }
+:root {
+  color-scheme: light dark;
+  --paper: #fff; --ink: #172d3d; --muted: #516576; --line: #d9e1e6;
+  --soft: #f3f6f8; --accent: #065b76;
+  --fail: #b32e42; --warn: #955315; --pass: #087360; --skip: #607081;
+}
 * { box-sizing: border-box; }
-body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-       margin: 0; padding: 2rem; max-width: 60rem; margin-inline: auto;
-       background: #fbfbfd; color: #1d1d1f; }
-@media (prefers-color-scheme: dark) { body { background: #16161a; color: #e8e8ea; } }
-h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
-h2 { font-size: 1.2rem; margin: 2rem 0 .75rem; border-bottom: 1px solid #8884; padding-bottom: .25rem; }
-.meta { color: #8a8a8e; font-size: .9rem; margin-bottom: 1.5rem; }
-.verdict { padding: 1rem 1.25rem; border-radius: .6rem; background: #8881; border-left: 4px solid #8888; }
-.prio { font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
-.prio-urgent { color: #d11; } .prio-high { color: #e60; }
-.prio-medium { color: #b80; } .prio-low, .prio-none { color: #2a8; }
-table { border-collapse: collapse; width: 100%; font-size: .92rem; }
-th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid #8883; vertical-align: top; }
-th { font-size: .8rem; text-transform: uppercase; letter-spacing: .03em; color: #8a8a8e; }
-code { font: .85em ui-monospace, SFMono-Regular, Menlo, monospace; background: #8882; padding: .05rem .3rem; border-radius: .25rem; }
-.tag { font-weight: 700; font-size: .78rem; padding: .1rem .45rem; border-radius: .3rem; }
-.tag-urgent { background: #d112; color: #d11; } .tag-high { background: #e602; color: #e60; }
-.tag-medium { background: #b802; color: #b80; } .tag-low { background: #2a82; color: #2a8; }
-.s-pass { color: #2a8; } .s-warn { color: #b80; } .s-fail { color: #d11; font-weight: 700; } .s-skip { color: #8a8a8e; }
-.hint { margin-top: .3rem; font-size: .88em; color: #666; white-space: pre-wrap; }
-@media (prefers-color-scheme: dark) { .hint { color: #aaa; } }
-td { overflow-wrap: anywhere; }
-footer { margin-top: 2.5rem; color: #8a8a8e; font-size: .82rem; }
+body {
+  margin: auto; padding: 2.6rem 5%; max-width: 72rem;
+  background: var(--paper); color: var(--ink); overflow-wrap: anywhere;
+  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+@media screen and (prefers-color-scheme: dark) {
+  :root {
+    --paper: #121c26; --ink: #ecf2f6; --muted: #afc1cd; --line: #374757;
+    --soft: #1e2c39; --accent: #83d8f7;
+    --fail: #ff91a1; --warn: #ffbf78; --pass: #6edabf; --skip: #b1bfce;
+  }
+}
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(1.65rem, 4vw, 2.3rem); letter-spacing: -.045em; line-height: 1.18; }
+h2 { font-size: 1.28rem; letter-spacing: -.025em; margin: 2rem 0 .65rem; }
+header, .legend, .bar { display: flex; align-items: center; }
+header { justify-content: space-between; flex-wrap: wrap; gap: .6rem; }
+header { border-top: 4px solid var(--accent); padding-top: 1.4rem; }
+.meta, code, footer, .note { color: var(--muted); font-size: .87rem; }
+.meta { margin: .55rem 0 1.25rem; }
+code, .number { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .8rem; }
+.priority, .status { font-size: .78rem; font-weight: 700; letter-spacing: .035em; }
+.priority { padding: .35rem .7rem; border: 1px solid currentColor; border-radius: .3rem; }
+.fail, .urgent, .high, .regressed { color: var(--fail); }
+.warn, .medium { color: var(--warn); }
+.pass, .improved { color: var(--pass); }
+.skip { color: var(--skip); }
+.legend { margin: 1.35rem 0 .4rem; font-variant-numeric: tabular-nums; }
+.legend > div { flex: 1; }
+.legend strong { font-size: 1.75rem; margin-right: .4rem; letter-spacing: -.04em; }
+.legend span { font-size: .85rem; font-weight: 600; }
+.bar { gap: 3px; height: .55rem; margin-bottom: .8rem; }
+.bar span { background: currentColor; height: 100%; }
+.risk { display: grid; grid-template-columns: 2rem 6rem 1fr; column-gap: .65rem; }
+.risk, .check { padding: .95rem 0; border-top: 1px solid var(--line); }
+.risk .status, .number, .check > .status { padding-top: .18rem; }
+.risk .status { text-transform: uppercase; display: inline-block; }
+.risk small { display: block; color: var(--muted); font-size: .78rem; margin-top: .25rem; }
+.hint { margin: .25rem 0; white-space: pre-wrap; color: var(--muted); font-size: .93rem; }
+.changes { border-block: 1px solid var(--line); padding: .85rem 0; }
+.changes strong { display: inline-block; margin: 0 1.1rem .3rem 0; font-size: .93rem; }
+fieldset { border: none; padding: 0; margin: .8rem 0 0; min-width: 0; }
+input, .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+label {
+  display: inline-block; background: var(--soft); padding: .45rem .8rem;
+  margin: 0 .35rem .4rem 0; font-weight: 600; font-size: .86rem; cursor: pointer; border-radius: .32rem;
+}
+label:hover { text-decoration: underline; }
+input:checked + label { background: var(--ink); color: var(--paper); }
+input:focus-visible + label { outline: 3px solid var(--accent); outline-offset: 2px; }
+.checks { margin-top: .5rem; }
+.check { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr) minmax(0, 2fr); gap: .8rem; }
+.delta { font-size: .82rem; margin-top: .25rem; font-weight: 600; }
+@media screen {
+  #fail:checked ~ .checks .check:not(.is-fail),
+  #warn:checked ~ .checks .check:not(.is-warn),
+  #skip:checked ~ .checks .check:not(.is-skip),
+  #pass:checked ~ .checks .check:not(.is-pass),
+  #changed:checked ~ .checks .check:not(.changed) { display: none; }
+}
+footer { margin-top: 2rem; padding: 1rem 0; border-top: 1px solid var(--line); }
+@media screen and (max-width: 42rem) {
+  body { padding: 1.25rem 5%; }
+  .legend strong { display: block; font-size: 1.5rem; }
+  .risk, .check { grid-template-columns: auto 1fr; gap: .4rem .75rem; }
+  .risk > div:last-child, .check > div:last-child { grid-column: 1 / -1; }
+  .risk small { display: inline; margin-left: .6rem; }
+}
+@media print {
+  body { padding: 0; font-size: 10pt; }
+  input, label, .bar { display: none; }
+  .risk, .check { break-inside: avoid; }
+  h2 { break-after: avoid; }
+}
 """
 
 
@@ -155,6 +213,8 @@ def validate(doc: object) -> dict:
         _text(risk.get("label"), f"{field}.label")
         if "hint" in risk:
             _text(risk["hint"], f"{field}.hint")
+        if "effort" in risk and risk["effort"] not in ("low", "medium", "high"):
+            raise ValueError(f"{field}.effort must be low, medium, or high")
         tier = risk.get("tier")
         if not isinstance(tier, str) or tier not in TIER_ORDER:
             raise ValueError(f"{field}.tier is not a valid risk priority")
@@ -173,22 +233,157 @@ def validate(doc: object) -> dict:
     return counts
 
 
-def render(doc: dict) -> str:
-    summary = validate(doc)
-    verdict = doc.get("executive_verdict", {})
-    top = sorted(
-        doc.get("top_risks", []),
-        key=lambda r: (TIER_ORDER.get(r.get("tier", ""), 9), r.get("rank", 0)),
-    )
-    results = doc.get("results", [])
-    tier = verdict.get("tier", "not provided")
-    # Keep CSS classes restricted even if accepted metadata expands later.
-    tier_class = tier if tier in (*TIER_ORDER, "none") else "unknown"
+def _compare(doc: dict, baseline: dict) -> tuple[dict, str]:
+    """Use only prior statuses for matched IDs. Never copy baseline text into the report."""
+    previous = {row["id"]: row["status"] for row in baseline["results"]}
+    old_profile = baseline.get("executive_verdict", {}).get("profile")
+    profile = doc.get("executive_verdict", {}).get("profile")
+    hosts = (baseline.get("host"), doc.get("host"))
+    if all(host and host != "<HOST>" for host in hosts) and hosts[0] != hosts[1]:
+        reason = "Host names differ."
+    elif not profile or not old_profile or "unknown" in (profile, old_profile):
+        reason = "A profile is unknown."
+    elif profile != old_profile:
+        reason = "Profiles differ."
+    else:
+        reason = ""
 
-    out: list[str] = []
-    out.append("<!doctype html><html lang=en><head><meta charset=utf-8>")
-    # No scripts, forms, frames, remote assets, or navigation base are needed.
-    # Escaping and validation are the primary controls; CSP is defense in depth.
+    severity = {"pass": 0, "warn": 1, "fail": 2}
+    changes = {}
+    for row in doc["results"]:
+        old = previous.pop(row["id"], None)
+        new = row["status"]
+        if old == new:
+            continue
+        if old is None:
+            kind = "Added"
+        elif "skip" in (old, new):
+            kind = "Coverage"
+        elif reason:
+            kind = "Changed"
+        elif severity[new] > severity[old]:
+            kind = "Regressed"
+        else:
+            kind = "Improved"
+        changes[row["id"]] = (kind, old)
+
+    counts = Counter(kind for kind, _ in changes.values())
+    counts["Removed"] = len(previous)
+    parts = []
+    for kind in ("Regressed", "Improved", "Changed", "Coverage", "Added", "Removed"):
+        count = counts[kind]
+        if count:
+            label = kind.lower()
+            if kind == "Coverage":
+                label = "coverage change" if count == 1 else "coverage changes"
+            parts.append(f'<strong class="{kind.lower()}">{count} {label}</strong>')
+    summary = "".join(parts)
+    notes = []
+    if reason:
+        notes.append(f"{reason} The report marks status changes as unclassified.")
+    if any(not host or host == "<HOST>" for host in hosts):
+        notes.append("Confirm that both reports came from the same Mac.")
+    if counts["Coverage"]:
+        notes.append("A coverage change means that a check changed to or from SKIP.")
+    if previous:
+        notes.append("Only the earlier report contains the removed checks. This report omits their details.")
+    if not summary:
+        summary = "No check IDs or statuses changed."
+    return changes, ('<h2>Changes since baseline</h2><div class="changes">' + summary
+                     + f'<p class="note">{" ".join(notes)}</p></div>')
+
+
+def _overview(summary: dict) -> str:
+    # Keep the exact totals available as a single sentence to screen readers.
+    text = " · ".join(f"{summary[key]} {key}" for key in STATUS_LABEL)
+    out = [f'<p class="sr">{text} ({summary["total"]} total)</p>']
+    if not summary["total"]:
+        return "".join(out) + "<p>This report contains no checks.</p>"
+    out.append('<div class="legend" aria-hidden="true">')
+    bar = []
+    for key, label in (("fail", "Failed"), ("warn", "Warnings"), ("pass", "Passed"), ("skip", "Skipped")):
+        count = summary[key]
+        out.append(f'<div class="{key}"><strong>{count}</strong><span>{label}</span></div>')
+        if count:
+            bar.append(f'<span class="{key}" style="flex:{count}"></span>')
+    out.append('</div><div class="bar" aria-hidden="true">' + "".join(bar) + "</div>")
+    if summary["skip"]:
+        out.append('<p class="note">Skipped checks provide information or remain unverified.</p>')
+    return "".join(out)
+
+
+def _finding(row: dict) -> str:
+    hint = f'<div class="hint">{esc(row["hint"])}</div>' if row.get("hint") else ""
+    return esc(row["label"]) + hint
+
+
+def _risks(doc: dict, summary: dict) -> str:
+    top = sorted(doc.get("top_risks", []), key=lambda r: (TIER_ORDER[r["tier"]], r["rank"]))
+    total = summary["fail"] + summary["warn"]
+    out = ["<h2>Top risks to address</h2>"]
+    if not top:
+        if total:
+            out.append("<p>No ranked risks were included. Review the warnings and failures below.</p>")
+        else:
+            out.append("<p>No warnings or failures.</p>")
+        return "".join(out)
+    if len(top) < total:
+        out.append(f'<p class="note">The ranking covers {len(top)} of {total} warnings and failures.</p>')
+    by_id = {row["id"]: row for row in doc["results"]}
+    for risk in top:
+        row = by_id[risk["id"]]
+        tier = risk["tier"]
+        effort = f'<small>{risk["effort"].capitalize()} effort</small>' if "effort" in risk else ""
+        out.append(
+            f'<article class="risk"><span class="number">{risk["rank"]:02}</span>'
+            f'<div><div class="status {tier}">{tier}</div>{effort}</div>'
+            f'<div>{_finding(row)}<code>{esc(row["id"])}</code></div></article>'
+        )
+    return "".join(out)
+
+
+def _checks(results: list, summary: dict, changes: dict) -> str:
+    out = ['<h2>All checks</h2>']
+    if not results:
+        return "".join(out) + "<p>No current results.</p>"
+    out.append('<fieldset><legend class="sr">Filter checks</legend>')
+    filters = [("all", "All", len(results)), ("changed", "New or changed", len(changes))]
+    filters.extend((key, STATUS_LABEL[key].title(), summary[key]) for key in ("fail", "warn", "skip", "pass"))
+    for key, name, count in filters:
+        if count:
+            selected = " checked" if key == "all" else ""
+            out.append(f'<input type="radio" name="status" id="{key}"{selected}>'
+                       f'<label for="{key}">{name} · {count}</label>')
+    out.append('<div class="checks">')
+    for row in results:
+        status = row["status"]
+        change = changes.get(row["id"])
+        delta = ""
+        if change:
+            kind, old = change
+            transition = f" · {STATUS_LABEL[old]} → {STATUS_LABEL[status]}" if old else ""
+            delta = f'<div class="delta {kind.lower()}">{kind}{transition}</div>'
+        extra = " changed" if change else ""
+        out.append(
+            f'<article class="check is-{status}{extra}">'
+            f'<span class="status {status}">{STATUS_LABEL[status]}</span>'
+            f'<div><code>{esc(row["id"])}</code>{delta}</div>'
+            f'<div>{_finding(row)}</div></article>'
+        )
+    out.append("</div></fieldset>")
+    return "".join(out)
+
+
+def render(doc: dict, *, baseline: dict | None = None) -> str:
+    summary = validate(doc)
+    changes, comparison = {}, ""
+    if baseline is not None:
+        validate(baseline)
+        changes, comparison = _compare(doc, baseline)
+    verdict = doc.get("executive_verdict", {})
+    tier = verdict.get("tier", "not provided")
+    tier_class = verdict.get("tier", "unknown")
+    out = ["<!doctype html><html lang=en><head><meta charset=utf-8>"]
     out.append('<meta http-equiv="Content-Security-Policy" content="'
                "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
                "form-action 'none'\">")
@@ -196,64 +391,20 @@ def render(doc: dict) -> str:
     out.append('<meta name=viewport content="width=device-width, initial-scale=1">')
     out.append("<title>macOS Posture Audit</title>")
     out.append(f"<style>{CSS}</style></head><body>")
-    out.append("<h1>macOS Posture Audit</h1>")
+    out.append('<header><h1>macOS Posture Audit</h1>'
+               f'<span class="priority {tier_class}">Action priority: {tier}</span></header>')
     out.append(
-        f'<p class=meta>Host <code>{esc(doc.get("host", "?"))}</code> · '
+        f'<p class="meta">Host <code>{esc(doc.get("host", "?"))}</code> · '
         f'macOS {esc(doc.get("macos", "?"))} · {esc(doc.get("arch", "?"))} · '
-        f'profile <code>{esc(verdict.get("profile", "?"))}</code></p>'
+        f'Profile&nbsp;<code>{esc(verdict.get("profile", "?"))}</code></p><main>'
     )
-
-    out.append('<div class=verdict>')
     if verdict.get("text"):
-        out.append(f"<p>{esc(verdict['text'])}</p>")
-    out.append(
-        f'<p class="prio prio-{esc(tier_class)}">Action priority: {esc(tier)}</p></div>'
-    )
-    out.append(
-        f'<p class=meta>{esc(summary["pass"])} pass · {esc(summary["warn"])} warn · '
-        f'{esc(summary["fail"])} fail · {esc(summary["skip"])} skip '
-        f'({esc(summary["total"])} total)</p>'
-    )
-
-    out.append("<h2>Top risks to address</h2>")
-    if top:
-        out.append("<table><thead><tr><th>#</th><th>tier</th><th>id</th><th>finding</th></tr></thead><tbody>")
-        for r in top:
-            risk_tier = r.get("tier", "")
-            t = esc(risk_tier)
-            risk_class = risk_tier if risk_tier in TIER_ORDER else "unknown"
-            out.append(
-                f'<tr><td>{esc(r.get("rank", ""))}</td>'
-                f'<td><span class="tag tag-{esc(risk_class)}">{t}</span></td>'
-                f'<td><code>{esc(r.get("id", ""))}</code></td>'
-                f'<td>{esc(r.get("label", ""))}</td></tr>'
-            )
-        out.append("</tbody></table>")
-    else:
-        if summary["warn"] + summary["fail"]:
-            out.append("<p><em>No ranked risks were included. Review the warnings and failures below.</em></p>")
-        else:
-            out.append("<p><em>No warnings or failures.</em></p>")
-
-    out.append("<h2>All checks</h2>")
-    out.append("<table><thead><tr><th>status</th><th>id</th><th>finding</th></tr></thead><tbody>")
-    for r in results:
-        st = r.get("status", "skip")
-        status_class = st if st in STATUS_LABEL else "unknown"
-        hint = f'<div class="hint">{esc(r["hint"])}</div>' if r.get("hint") else ""
-        out.append(
-            f'<tr><td class="s-{esc(status_class)}">{esc(STATUS_LABEL.get(st, st))}</td>'
-            f'<td><code>{esc(r.get("id", ""))}</code></td>'
-            f'<td>{esc(r.get("label", ""))}{hint}</td></tr>'
-        )
-    out.append("</tbody></table>")
-
-    out.append(
-        "<footer>Generated by mac-posture-audit (read-only audit). "
-        "This report can list sensitive details — run the audit with "
-        "<code>--redact</code> before sharing.</footer>"
-    )
-    out.append("</body></html>")
+        out.append(f'<p>{esc(verdict["text"])}</p>')
+    out.extend((_overview(summary), comparison, _risks(doc, summary),
+                _checks(doc["results"], summary, changes)))
+    out.append("</main><footer>Generated by mac-posture-audit. Run the audit with "
+               "<code>--redact</code> and review the report before sharing. "
+               "Printing includes all checks.</footer></body></html>")
     return "".join(out)
 
 
@@ -310,6 +461,8 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("input", nargs="?", help="posture JSON file (default: stdin)")
+    parser.add_argument("--baseline", metavar="FILE",
+                        help="compare statuses with an earlier JSON report from the same Mac")
     parser.add_argument("--output", metavar="FILE",
                         help="create a private HTML file; refuse an existing path")
     args = parser.parse_args(argv[1:])
@@ -319,7 +472,13 @@ def main(argv: list[str]) -> int:
                 doc = read_document(stream)
         else:
             doc = read_document(sys.stdin.buffer)
-        output = render(doc)
+        baseline = None
+        if args.baseline is not None:
+            with open(args.baseline, "rb") as stream:
+                baseline = read_document(stream)
+            if baseline is None:
+                raise ValueError("baseline must be a report object")
+        output = render(doc, baseline=baseline)
     except (OSError, ValueError, RecursionError) as e:
         print(f"render_report: invalid input: {e}", file=sys.stderr)
         return 2
