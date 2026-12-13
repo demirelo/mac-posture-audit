@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [1.8.0] - 2026-12-13
 
+- Read piped command output to the end so an early match cannot cause a false failure under `pipefail`.
 - Reduce shell subprocesses when recording and formatting results. Reuse encoded JSON rows for reports and snapshots.
 - Add an offline HTML comparison with `--baseline FILE`. Show status changes, coverage changes and counts of added and removed checks.
 - Show actions and effort estimates next to ranked findings. Add keyboard filters and a print view that includes all checks.

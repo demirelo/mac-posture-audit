@@ -30,6 +30,9 @@
 # shellcheck disable=SC2088
 set -uo pipefail
 
+# Match piped input with grep ... >/dev/null. With pipefail, an early
+# exit from grep -q can give the writer SIGPIPE and hide a valid match.
+
 SCRIPT_VERSION="1.8.0"
 
 # ── State ───────────────────────────────────────────────────────────────────
@@ -1172,9 +1175,9 @@ _tcc_query_approved() {
     cols=$(sqlite3 -readonly -init /dev/null "$db" "PRAGMA table_info(access);" 2>/dev/null) || return 1
   fi
 
-  if echo "$cols" | grep -q '|auth_value|'; then
+  if echo "$cols" | grep '|auth_value|' >/dev/null; then
     query="SELECT service || '|' || client FROM access WHERE auth_value=2 ORDER BY service, client"
-  elif echo "$cols" | grep -q '|allowed|'; then
+  elif echo "$cols" | grep '|allowed|' >/dev/null; then
     query="SELECT service || '|' || client FROM access WHERE allowed=1 ORDER BY service, client"
   else
     return 1
@@ -1287,10 +1290,10 @@ section_01_system_integrity() {
   local sip_output gatekeeper_output
   sip_output=$(csrutil status 2>/dev/null) || sip_output=""
   ev probe "csrutil status"
-  if printf '%s\n' "$sip_output" | grep -qiE '^System Integrity Protection status: enabled\.[[:space:]]*$'; then
+  if printf '%s\n' "$sip_output" | grep -iE '^System Integrity Protection status: enabled\.[[:space:]]*$' >/dev/null; then
     ev_raw enabled true
     pass "SIP (System Integrity Protection) is enabled" "system.sip.enabled"
-  elif printf '%s\n' "$sip_output" | grep -qiE '^System Integrity Protection status: disabled\.[[:space:]]*$'; then
+  elif printf '%s\n' "$sip_output" | grep -iE '^System Integrity Protection status: disabled\.[[:space:]]*$' >/dev/null; then
     ev_raw enabled false
     fail "SIP is disabled" "Re-enable from Recovery Mode: csrutil enable" "system.sip.enabled"
   else
@@ -1300,10 +1303,10 @@ section_01_system_integrity() {
 
   gatekeeper_output=$(spctl --status 2>/dev/null) || gatekeeper_output=""
   ev probe "spctl --status"
-  if printf '%s\n' "$gatekeeper_output" | grep -qiE '^assessments enabled[[:space:]]*$'; then
+  if printf '%s\n' "$gatekeeper_output" | grep -iE '^assessments enabled[[:space:]]*$' >/dev/null; then
     ev_raw enabled true
     pass "Gatekeeper is enabled" "system.gatekeeper.enabled"
-  elif printf '%s\n' "$gatekeeper_output" | grep -qiE '^assessments disabled[[:space:]]*$'; then
+  elif printf '%s\n' "$gatekeeper_output" | grep -iE '^assessments disabled[[:space:]]*$' >/dev/null; then
     ev_raw enabled false
     fail "Gatekeeper is disabled" "Run: sudo spctl --master-enable" "system.gatekeeper.enabled"
   else
@@ -1313,10 +1316,10 @@ section_01_system_integrity() {
 
   FV_STATUS=$(fdesetup status 2>/dev/null) || FV_STATUS=""
   ev probe "fdesetup status"
-  if printf '%s\n' "$FV_STATUS" | grep -qE '^FileVault is On\.[[:space:]]*$'; then
+  if printf '%s\n' "$FV_STATUS" | grep -E '^FileVault is On\.[[:space:]]*$' >/dev/null; then
     ev state on
     pass "FileVault is on (full-disk encryption active)" "system.filevault.on"
-  elif printf '%s\n' "$FV_STATUS" | grep -qE '^FileVault is Off\.[[:space:]]*$'; then
+  elif printf '%s\n' "$FV_STATUS" | grep -E '^FileVault is Off\.[[:space:]]*$' >/dev/null; then
     ev state off
     fail "FileVault is OFF" "Enable: System Settings → Privacy & Security → FileVault → Turn On" "system.filevault.on"
   else
@@ -1330,16 +1333,16 @@ section_01_system_integrity() {
     else
       BPUTIL=$(sudo -n bputil -d 2>/dev/null) || BPUTIL=""
       if [[ -n "$BPUTIL" ]]; then
-        if echo "$BPUTIL" | grep -q "Security Mode:[[:space:]]*Full"; then
+        if echo "$BPUTIL" | grep "Security Mode:[[:space:]]*Full" >/dev/null; then
           pass "Apple Silicon Secure Boot: Full Security" "boot.secure.full"
-        elif echo "$BPUTIL" | grep -qE 'Security Mode:[[:space:]]*(Reduced|Permissive)([[:space:]]|$)'; then
+        elif echo "$BPUTIL" | grep -E 'Security Mode:[[:space:]]*(Reduced|Permissive)([[:space:]]|$)' >/dev/null; then
           fail "Apple Silicon Secure Boot is not Full" "Boot to Recovery → Startup Security Utility → Full Security" "boot.secure.full"
         else
           skip "Apple Silicon boot security mode could not be parsed" "Review sudo bputil -d manually." "boot.secure.full"
         fi
-        if echo "$BPUTIL" | grep -q "3rd Party Kexts Status:[[:space:]]*Disabled"; then
+        if echo "$BPUTIL" | grep "3rd Party Kexts Status:[[:space:]]*Disabled" >/dev/null; then
           pass "Third-party kernel extensions disabled" "boot.kexts.disabled"
-        elif echo "$BPUTIL" | grep -q '3rd Party Kexts Status:[[:space:]]*Enabled'; then
+        elif echo "$BPUTIL" | grep '3rd Party Kexts Status:[[:space:]]*Enabled' >/dev/null; then
           warn "Third-party kexts allowed" "Disable unless you actively need them" "boot.kexts.disabled"
         else
           skip "Third-party kernel extension policy could not be parsed" "Review sudo bputil -d manually." "boot.kexts.disabled"
@@ -1372,11 +1375,11 @@ section_02_login_lock() {
   if command -v sysadminctl >/dev/null 2>&1; then
     SCREEN_LOCK_STATUS=$(sysadminctl -screenLock status 2>&1 || true)
   fi
-  if echo "$SCREEN_LOCK_STATUS" | grep -qi "immediate"; then
+  if echo "$SCREEN_LOCK_STATUS" | grep -i "immediate" >/dev/null; then
     pass "Screen lock requires password immediately (sysadminctl)" "login.lock.immediate"
-  elif echo "$SCREEN_LOCK_STATUS" | grep -qi "is off"; then
+  elif echo "$SCREEN_LOCK_STATUS" | grep -i "is off" >/dev/null; then
     fail "Screen does not lock automatically" "System Settings → Lock Screen → Require password after screensaver: Immediately" "login.lock.immediate"
-  elif echo "$SCREEN_LOCK_STATUS" | grep -qiE "[0-9]+[[:space:]]*second"; then
+  elif echo "$SCREEN_LOCK_STATUS" | grep -iE "[0-9]+[[:space:]]*second" >/dev/null; then
     DELAY_VAL=$(echo "$SCREEN_LOCK_STATUS" | grep -oE '[0-9]+[[:space:]]*second[s]?' | head -1)
     warn "Screen lock has a delay (${DELAY_VAL})" "Set to 'Immediately' in Lock Screen settings" "login.lock.immediate"
   else
@@ -1480,14 +1483,14 @@ section_04_firewall_sharing() {
   FW_TOOL="/usr/libexec/ApplicationFirewall/socketfilterfw"
   if [[ -x "$FW_TOOL" ]]; then
     FW_STATE_TXT=$("$FW_TOOL" --getglobalstate 2>/dev/null || echo "")
-    if echo "$FW_STATE_TXT" | grep -qi "Block all DNS\|specifically allowed"; then
+    if echo "$FW_STATE_TXT" | grep -i "Block all DNS\|specifically allowed" >/dev/null; then
       pass "App Firewall: block all incoming connections (max posture)" "network.firewall.on"
-    elif echo "$FW_STATE_TXT" | grep -qi "enabled"; then
+    elif echo "$FW_STATE_TXT" | grep -i "enabled" >/dev/null; then
       pass "App Firewall: enabled" "network.firewall.on"
-      if ! echo "$FW_STATE_TXT" | grep -qi "block all"; then
+      if ! echo "$FW_STATE_TXT" | grep -i "block all" >/dev/null; then
         warn "App Firewall not in block-all mode" "Max posture: 'Block all incoming connections' in firewall options" "network.firewall.blockall"
       fi
-    elif echo "$FW_STATE_TXT" | grep -qi "disabled"; then
+    elif echo "$FW_STATE_TXT" | grep -i "disabled" >/dev/null; then
       fail "Application Firewall is OFF" "Enable: System Settings → Network → Firewall → Turn On" "network.firewall.on"
     else
       skip "App Firewall state could not be parsed" "Run manually: $FW_TOOL --getglobalstate" "network.firewall.on"
@@ -1496,9 +1499,9 @@ section_04_firewall_sharing() {
     STEALTH_TXT=$("$FW_TOOL" --getstealthmode 2>/dev/null || echo "")
     # macOS 13/14 said "stealth mode enabled|disabled"; macOS 15+ shifted to
     # "Firewall stealth mode is on|off". Match both phrasings.
-    if echo "$STEALTH_TXT" | grep -qiE "stealth mode (enabled|is on)"; then
+    if echo "$STEALTH_TXT" | grep -iE "stealth mode (enabled|is on)" >/dev/null; then
       pass "Firewall stealth mode is on" "network.firewall.stealth"
-    elif echo "$STEALTH_TXT" | grep -qiE "stealth mode (disabled|is off)"; then
+    elif echo "$STEALTH_TXT" | grep -iE "stealth mode (disabled|is off)" >/dev/null; then
       warn "Firewall stealth mode is off" "Firewall Options → Enable stealth mode" "network.firewall.stealth"
     else
       skip "Stealth mode state could not be parsed" "Run: $FW_TOOL --getstealthmode" "network.firewall.stealth"
@@ -1512,9 +1515,9 @@ section_04_firewall_sharing() {
     skip "Remote Login state (requires sudo)" "" "network.remotelogin.off"
   else
     REMOTE_LOGIN=$(sudo -n systemsetup -getremotelogin 2>/dev/null | tail -1 || echo "")
-    if echo "$REMOTE_LOGIN" | grep -qi "off"; then
+    if echo "$REMOTE_LOGIN" | grep -i "off" >/dev/null; then
       pass "Remote Login (SSH) is off" "network.remotelogin.off"
-    elif echo "$REMOTE_LOGIN" | grep -qi "on"; then
+    elif echo "$REMOTE_LOGIN" | grep -i "on" >/dev/null; then
       warn "Remote Login (SSH) is on" "Disable unless needed: System Settings → General → Sharing → Remote Login" "network.remotelogin.off"
     else
       skip "Remote Login state requires sudo" "" "network.remotelogin.off"
@@ -1524,7 +1527,7 @@ section_04_firewall_sharing() {
   # Common sharing services via launchctl
   SHARING_FOUND=0
   for svc in com.apple.screensharing com.apple.smbd com.apple.AirPlayXPCHelper com.apple.RemoteDesktop.PrivilegeProxy; do
-    if launchctl list 2>/dev/null | grep -q "$svc"; then
+    if launchctl list 2>/dev/null | grep "$svc" >/dev/null; then
       case "$svc" in
       com.apple.screensharing) warn "Screen Sharing service is loaded" "Disable: Sharing → Screen Sharing" "network.sharing.screensharing" ;;
       com.apple.smbd) warn "File Sharing (SMB) is loaded" "Disable: Sharing → File Sharing" "network.sharing.smbd" ;;
@@ -1535,7 +1538,7 @@ section_04_firewall_sharing() {
   [[ "$SHARING_FOUND" -eq 0 ]] && pass "No common sharing services running (Screen Sharing, File Sharing)" "network.sharing.none"
 
   # Internet Sharing
-  if defaults read /Library/Preferences/SystemConfiguration/com.apple.nat NAT 2>/dev/null | grep -q "Enabled = 1"; then
+  if defaults read /Library/Preferences/SystemConfiguration/com.apple.nat NAT 2>/dev/null | grep "Enabled = 1" >/dev/null; then
     fail "Internet Sharing is on" "Disable: System Settings → Sharing → Internet Sharing" "network.intsharing.off"
   else
     pass "Internet Sharing is off" "network.intsharing.off"
@@ -1799,11 +1802,11 @@ section_06_dns_outbound() {
 
   # NextDNS — profile installation is the primary signal; live test is supplementary.
   NEXTDNS_PROFILE=false
-  if profiles -L 2>/dev/null | grep -qi "nextdns"; then
+  if profiles -L 2>/dev/null | grep -i "nextdns" >/dev/null; then
     NEXTDNS_PROFILE=true
-  elif profiles list 2>/dev/null | grep -qi "nextdns"; then
+  elif profiles list 2>/dev/null | grep -i "nextdns" >/dev/null; then
     NEXTDNS_PROFILE=true
-  elif system_profiler SPConfigurationProfileDataType 2>/dev/null | grep -qi "nextdns"; then
+  elif system_profiler SPConfigurationProfileDataType 2>/dev/null | grep -i "nextdns" >/dev/null; then
     NEXTDNS_PROFILE=true
   fi
 
@@ -1813,9 +1816,9 @@ section_06_dns_outbound() {
   NEXTDNS_DOH=false
   if $NETWORK; then
     NEXTDNS_TEST=$(curl -q -sS --max-time 5 --proto '=https' https://test.nextdns.io 2>/dev/null || echo "")
-    if echo "$NEXTDNS_TEST" | grep -q '"status":"ok"'; then
+    if echo "$NEXTDNS_TEST" | grep '"status":"ok"' >/dev/null; then
       NEXTDNS_OK=true
-      echo "$NEXTDNS_TEST" | grep -q '"protocol":"DOH"' && NEXTDNS_DOH=true
+      echo "$NEXTDNS_TEST" | grep '"protocol":"DOH"' >/dev/null && NEXTDNS_DOH=true
     fi
   fi
 
@@ -1833,7 +1836,7 @@ section_06_dns_outbound() {
     fi
   elif $NEXTDNS_OK; then
     pass "NextDNS active via live test (no profile detected — may be configured differently)" "network.dns.nextdns"
-  elif [[ -n "$NEXTDNS_TEST" ]] && echo "$NEXTDNS_TEST" | grep -q '"status":"unconfigured"'; then
+  elif [[ -n "$NEXTDNS_TEST" ]] && echo "$NEXTDNS_TEST" | grep '"status":"unconfigured"' >/dev/null; then
     warn "NextDNS reachable but profile not installed" "Install your config profile from my.nextdns.io → Setup → Apple" "network.dns.nextdns"
   else
     skip "No NextDNS detected" "Optional: nextdns.io → install macOS profile (DoH, blocklists)" "network.dns.nextdns"
@@ -1931,12 +1934,12 @@ section_07_filters_proxies() {
     skip "Could not read proxy config (scutil --proxy returned nothing)" "" "network.proxy.types"
   else
     PROXY_ACTIVE=()
-    echo "$PROXY_DUMP" | grep -qE "^[[:space:]]*HTTPEnable *: *1" && PROXY_ACTIVE+=("HTTP")
-    echo "$PROXY_DUMP" | grep -qE "^[[:space:]]*HTTPSEnable *: *1" && PROXY_ACTIVE+=("HTTPS")
-    echo "$PROXY_DUMP" | grep -qE "^[[:space:]]*FTPEnable *: *1" && PROXY_ACTIVE+=("FTP")
-    echo "$PROXY_DUMP" | grep -qE "^[[:space:]]*SOCKSEnable *: *1" && PROXY_ACTIVE+=("SOCKS")
-    echo "$PROXY_DUMP" | grep -qE "^[[:space:]]*RTSPEnable *: *1" && PROXY_ACTIVE+=("RTSP")
-    echo "$PROXY_DUMP" | grep -qE "^[[:space:]]*GopherEnable *: *1" && PROXY_ACTIVE+=("Gopher")
+    echo "$PROXY_DUMP" | grep -E "^[[:space:]]*HTTPEnable *: *1" >/dev/null && PROXY_ACTIVE+=("HTTP")
+    echo "$PROXY_DUMP" | grep -E "^[[:space:]]*HTTPSEnable *: *1" >/dev/null && PROXY_ACTIVE+=("HTTPS")
+    echo "$PROXY_DUMP" | grep -E "^[[:space:]]*FTPEnable *: *1" >/dev/null && PROXY_ACTIVE+=("FTP")
+    echo "$PROXY_DUMP" | grep -E "^[[:space:]]*SOCKSEnable *: *1" >/dev/null && PROXY_ACTIVE+=("SOCKS")
+    echo "$PROXY_DUMP" | grep -E "^[[:space:]]*RTSPEnable *: *1" >/dev/null && PROXY_ACTIVE+=("RTSP")
+    echo "$PROXY_DUMP" | grep -E "^[[:space:]]*GopherEnable *: *1" >/dev/null && PROXY_ACTIVE+=("Gopher")
 
     if [[ ${#PROXY_ACTIVE[@]} -eq 0 ]]; then
       pass "No HTTP/HTTPS/SOCKS/FTP/RTSP/Gopher proxies enabled" "network.proxy.types"
@@ -1944,7 +1947,7 @@ section_07_filters_proxies() {
       warn "Active proxy types: ${PROXY_ACTIVE[*]}" "Review: System Settings → Network → [active service] → Details → Proxies. Malware sometimes inserts proxies for traffic interception." "network.proxy.types"
     fi
 
-    if echo "$PROXY_DUMP" | grep -qE "^[[:space:]]*ProxyAutoConfigEnable *: *1"; then
+    if echo "$PROXY_DUMP" | grep -E "^[[:space:]]*ProxyAutoConfigEnable *: *1" >/dev/null; then
       PAC_URL=$(echo "$PROXY_DUMP" | awk '/ProxyAutoConfigURLString *: */ {sub(/.*: */,""); print; exit}')
       if [[ "$REDACT" == "true" ]]; then
         fail "Proxy auto-config (PAC) URL is set" "Verify legitimate. PAC URLs are used by malware to redirect traffic. Disable if unfamiliar." "network.proxy.pac"
@@ -1955,7 +1958,7 @@ section_07_filters_proxies() {
       pass "No proxy auto-config (PAC) URL set" "network.proxy.pac"
     fi
 
-    if echo "$PROXY_DUMP" | grep -qE "^[[:space:]]*ProxyAutoDiscoveryEnable *: *1"; then
+    if echo "$PROXY_DUMP" | grep -E "^[[:space:]]*ProxyAutoDiscoveryEnable *: *1" >/dev/null; then
       warn "Proxy auto-discovery (WPAD) is enabled" "Disable unless required: Network → Details → Proxies → uncheck 'Auto Proxy Discovery'" "network.proxy.wpad"
     else
       pass "Proxy auto-discovery (WPAD) is off" "network.proxy.wpad"
@@ -1993,7 +1996,7 @@ section_07_filters_proxies() {
     fi
     if [[ "$PROFILES_COUNT" -gt 0 ]]; then
       pass "$PROFILES_COUNT configuration profile(s) installed (device + user scope)" "network.profiles.installed"
-      if echo "$PROFILES_OUT" | grep -qiE "filter|proxy|netex|webcontent"; then
+      if echo "$PROFILES_OUT" | grep -iE "filter|proxy|netex|webcontent" >/dev/null; then
         skip "One or more profiles look like content filters / network extensions" "Review: System Settings → Privacy & Security → Profiles. Inspect anything you didn't install yourself." "network.profiles.filters"
       fi
     else
@@ -2015,7 +2018,7 @@ section_07_filters_proxies() {
         SE_NAMES=$(echo "$SE_LIST" | awk '/activated enabled/ { for (i=1;i<=NF;i++) if ($i ~ /\./) { print $i; break } }' | sort -u | paste -sd, -)
         pass "$SE_ACTIVE active system extension(s): ${SE_NAMES:-(names unparsed)}" "network.systemextensions.active"
       fi
-      if echo "$SE_LIST" | grep -qiE "filter|netex|content"; then
+      if echo "$SE_LIST" | grep -iE "filter|netex|content" >/dev/null; then
         skip "Network/content-filter system extensions present" "These are normal for VPNs, AV web protection, NextDNS native client, etc. Investigate any you didn't install." "network.systemextensions.filters"
       fi
     else
@@ -2566,7 +2569,7 @@ _check_browser_remote_debugging() {
       [[ -z "$line" ]] && continue
       case "$line" in
       *--remote-debugging-port=* | *--remote-debugging-pipe* | *--inspect-brk=* | *--inspect=*)
-        if echo "$line" | grep -qE "$BROWSER_PROC_PATTERN"; then
+        if echo "$line" | grep -E "$BROWSER_PROC_PATTERN" >/dev/null; then
           # Extract just the leading binary name for the report
           local app
           app=$(echo "$line" | grep -oE "$BROWSER_PROC_PATTERN" | head -1)
@@ -2733,12 +2736,12 @@ section_10_browser_extensions() {
   SAFARI_WALLET=()
   if [[ -n "$SAFARI_EXT_DUMP" ]]; then
     for kw in "uBlock" "1Password" "Bitwarden" "Privacy Badger" "DuckDuckGo"; do
-      if echo "$SAFARI_EXT_DUMP" | grep -qi "$kw"; then
+      if echo "$SAFARI_EXT_DUMP" | grep -i "$kw" >/dev/null; then
         SAFARI_PROTECTIVE+=("$kw")
       fi
     done
     for kw in "MetaMask" "Phantom" "Rabby" "Coinbase" "Ledger"; do
-      if echo "$SAFARI_EXT_DUMP" | grep -qi "$kw"; then
+      if echo "$SAFARI_EXT_DUMP" | grep -i "$kw" >/dev/null; then
         SAFARI_WALLET+=("$kw")
       fi
     done
@@ -2777,12 +2780,12 @@ section_10_browser_extensions() {
     FF_WALLET=()
     if [[ -n "$FF_EXT_DUMP" ]]; then
       for kw in "uBlock" "1Password" "Bitwarden" "Privacy Badger" "DuckDuckGo"; do
-        if echo "$FF_EXT_DUMP" | grep -qi "$kw"; then
+        if echo "$FF_EXT_DUMP" | grep -i "$kw" >/dev/null; then
           FF_PROTECTIVE+=("$kw")
         fi
       done
       for kw in "MetaMask" "Phantom" "Rabby" "Coinbase" "Ledger"; do
-        if echo "$FF_EXT_DUMP" | grep -qi "$kw"; then
+        if echo "$FF_EXT_DUMP" | grep -i "$kw" >/dev/null; then
           FF_WALLET+=("$kw")
         fi
       done
@@ -2931,7 +2934,7 @@ section_11_ssh() {
     SSH_KEYGEN_ERR=$(ssh-keygen -y -P "" -f "$k" 2>&1 >/dev/null) || SSH_KEYGEN_STATUS=$?
     if [[ "$SSH_KEYGEN_STATUS" -eq 0 ]]; then
       UNENCRYPTED_KEYS+=("$(basename "$k")")
-    elif echo "$SSH_KEYGEN_ERR" | grep -qi "incorrect passphrase"; then
+    elif echo "$SSH_KEYGEN_ERR" | grep -i "incorrect passphrase" >/dev/null; then
       ENCRYPTED_KEYS+=("$(basename "$k")")
     else
       UNKNOWN_KEYS+=("$(basename "$k")")
@@ -3403,7 +3406,7 @@ section_13_supply_chain() {
   if command -v gh >/dev/null 2>&1; then
     if $NETWORK; then
       GH_OUT=$(gh auth status 2>&1 || true)
-      if echo "$GH_OUT" | grep -qiE "logged in to github\.com|active account: true"; then
+      if echo "$GH_OUT" | grep -iE "logged in to github\.com|active account: true" >/dev/null; then
         pass "gh CLI: logged in to GitHub" "supply.gh.auth"
       else
         skip "gh CLI installed but no active GitHub account" "Run: gh auth login" "supply.gh.auth"
@@ -4080,9 +4083,9 @@ section_18_backups() {
 
   # Time Machine destinations
   TM_DEST=$(tmutil destinationinfo 2>&1 || true)
-  if echo "$TM_DEST" | grep -qiE "no destinations|No backup destinations"; then
+  if echo "$TM_DEST" | grep -iE "no destinations|No backup destinations" >/dev/null; then
     warn "No Time Machine destinations configured" "System Settings → General → Time Machine → Add Backup Disk" "backup.tm.destination"
-  elif echo "$TM_DEST" | grep -qi "Name *:"; then
+  elif echo "$TM_DEST" | grep -i "Name *:" >/dev/null; then
     TM_NAME=$(echo "$TM_DEST" | grep -i "Name *:" | head -1 | sed 's/.*Name *: *//' | tr -d '\r')
     if [[ "$REDACT" == "true" ]]; then
       pass "Time Machine destination configured" "backup.tm.destination"
@@ -4158,7 +4161,7 @@ section_18_backups() {
   # unencrypted" dominate "any encrypted." Only emit pass when at least
   # one destination is explicitly encrypted AND none are explicitly
   # unencrypted.
-  if echo "$TM_DEST" | grep -qiE "no destinations|No backup destinations"; then
+  if echo "$TM_DEST" | grep -iE "no destinations|No backup destinations" >/dev/null; then
     skip "Time Machine has no destination configured" "Once a destination is added, ensure 'Encrypt backup' is on." "backup.tm.encrypted"
   else
     TM_ENC_YES=$(echo "$TM_DEST" | grep -ciE "Encrypted *: *(1|Yes)" || true)
@@ -4265,7 +4268,7 @@ section_19_icloud() {
   MMA_PLIST="$HOME/Library/Preferences/MobileMeAccounts.plist"
   if [[ -f "$MMA_PLIST" ]]; then
     MMA_DUMP=$(plutil -p "$MMA_PLIST" 2>/dev/null || echo "")
-    if echo "$MMA_DUMP" | grep -qi "AccountID"; then
+    if echo "$MMA_DUMP" | grep -i "AccountID" >/dev/null; then
       ICLOUD_SIGNALS=$((ICLOUD_SIGNALS + 1))
       # plutil format: "AccountID" => "user@example.com"
       ICLOUD_ACCT=$(echo "$MMA_DUMP" | awk -F'"' '/AccountID/ {print $4; exit}')
@@ -4277,7 +4280,7 @@ section_19_icloud() {
     ICLOUD_SIGNALS=$((ICLOUD_SIGNALS + 1))
   fi
   # Signal 3: cloudd / bird daemons
-  if launchctl list 2>/dev/null | grep -qiE "com\.apple\.cloudd|com\.apple\.bird"; then
+  if launchctl list 2>/dev/null | grep -iE "com\.apple\.cloudd|com\.apple\.bird" >/dev/null; then
     ICLOUD_SIGNALS=$((ICLOUD_SIGNALS + 1))
   fi
 
@@ -4430,8 +4433,8 @@ section_21_updates_findmy() {
 
   # Find My Mac — multi-signal
   FM_SIGNALS=0
-  defaults read MobileMeAccounts Accounts 2>/dev/null | grep -qi "FindMyMac" && FM_SIGNALS=$((FM_SIGNALS + 1))
-  launchctl list 2>/dev/null | grep -qi "com.apple.findmymac\|com.apple.icloud.fmfd\|com.apple.icloud.searchpartyd" && FM_SIGNALS=$((FM_SIGNALS + 1))
+  defaults read MobileMeAccounts Accounts 2>/dev/null | grep -i "FindMyMac" >/dev/null && FM_SIGNALS=$((FM_SIGNALS + 1))
+  launchctl list 2>/dev/null | grep -i "com.apple.findmymac\|com.apple.icloud.fmfd\|com.apple.icloud.searchpartyd" >/dev/null && FM_SIGNALS=$((FM_SIGNALS + 1))
   [[ -d "$HOME/Library/Application Support/com.apple.icloud.searchpartyd" ]] && FM_SIGNALS=$((FM_SIGNALS + 1))
 
   if [[ "$FM_SIGNALS" -ge 2 ]]; then
@@ -6955,7 +6958,7 @@ _snapshot_enter_directory() {
   acl=$(ls -lde . 2>/dev/null) || return 2
   # ACL grants can bypass mode 0700 and can be inherited by new files. Do not
   # modify existing ACLs; reject such a location before writing any report.
-  if printf '%s\n' "$acl" | grep -qE '^[[:space:]]*[0-9]+:.* allow '; then
+  if printf '%s\n' "$acl" | grep -E '^[[:space:]]*[0-9]+:.* allow ' >/dev/null; then
     return 2
   fi
   return 0
@@ -7480,7 +7483,7 @@ run_profile_auto() {
   if find "$HOME/Library/Application Support" -maxdepth 5 -type d \
     \( -name nkbihfbeogaeaoehlefnkodbefgpgknn \
     -o -name bfnaelmomeimhlpmgjnjophhpkkoljpa \
-    -o -name acmacodkjbdgmoleebolmdjonilkdbch \) 2>/dev/null | grep -q .; then
+    -o -name acmacodkjbdgmoleebolmdjonilkdbch \) 2>/dev/null | grep . >/dev/null; then
     web3=true
   fi
   local rec devs="no" websig="no"
