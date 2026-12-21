@@ -13,7 +13,7 @@
 #     -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
 #     https://gcr.io/v2/oss-fuzz-base/base-builder-python/manifests/latest \
 #     | grep -i docker-content-digest
-FROM gcr.io/oss-fuzz-base/base-builder-python@sha256:14e5e4959046013b03dd824d214812310842f5850604970781c59c7bdcb4082a
+FROM gcr.io/oss-fuzz-base/base-builder-python@sha256:4b1ece46fb65c8cf16b8bcb5231bdc7b07f81f842efe9cc3fa9f451501b8e5d6
 
 # Atheris is the Google Python coverage-guided fuzzer that ClusterFuzzLite
 # uses by default for Python projects. Hash-pinned via a tiny requirements
