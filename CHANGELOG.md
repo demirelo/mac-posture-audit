@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.8.1] - 2026-12-22
+
+- Speed up offline HTML report rendering by replacing the per-character Unicode surrogate scan with an ASCII fast path and a compiled pattern. Validation rules and report output are unchanged.
+
 ## [1.8.0] - 2026-12-13
 
 - Read piped command output to the end so an early match cannot cause a false failure under `pipefail`.

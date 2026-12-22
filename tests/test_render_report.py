@@ -252,6 +252,18 @@ class RenderTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.render(doc)
 
+    def test_unicode_surrogate_check_preserves_scalar_boundaries(self):
+        for value in ("prefix\ud800suffix", "prefix\udbffsuffix",
+                      "prefix\udc00suffix", "prefix\udfffsuffix",
+                      "prefix\ud83d\ude80suffix"):
+            with self.subTest(value=repr(value)), self.assertRaisesRegex(
+                    ValueError, "host contains an invalid Unicode surrogate"):
+                report.render(dict(fixture(), host=value))
+        value = "ASCII\u00e9\ud7ff\ue000\U0001f680<tail>"
+        output = report.render(dict(fixture(), host=value))
+        self.assertIn("ASCII\u00e9\ud7ff\ue000\U0001f680&lt;tail&gt;", output)
+        self.assertIn(b"\xf0\x9f\x9a\x80", output.encode("utf-8"))
+
     def test_row_limit_is_enforced_before_processing(self):
         with self.assertRaisesRegex(ValueError, "exceeds"):
             report.render({"results": [None] * (report.MAX_ROWS + 1)})
