@@ -253,6 +253,30 @@ PYJSON
   [ "$effort" = high ]
 }
 
+@test "_build_top_risks_json: large capped output keeps each escaped row and stable rank" {
+  load_script
+  TOP_N=125
+  local i row_status
+  for ((i = 0; i < 200; i++)); do
+    row_status=warn
+    if ((i % 20 == 0)); then row_status=fail; fi
+    add_rank "fixture.row.$i" "$row_status" "Label $i, \"quoted\" & café"
+  done
+  run _build_top_risks_json
+  [ "$status" -eq 0 ]
+  python3 - "$output" <<'PYJSON'
+import json
+import sys
+rows = json.loads("[" + sys.argv[1] + "]")
+ids = list(range(0, 200, 20)) + [i for i in range(200) if i % 20]
+assert len(rows) == 125
+for rank, (row, i) in enumerate(zip(rows, ids), 1):
+    assert row["rank"] == rank
+    assert row["id"] == f"fixture.row.{i}"
+    assert row["label"] == f'Label {i}, "quoted" & café'
+PYJSON
+}
+
 @test "_build_top_risks_json carries an effort field per entry" {
   load_script
   add_rank ext.wallet fail "wallet"

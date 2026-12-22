@@ -6757,7 +6757,9 @@ _verdict_note() {
 # _compute_tiers); without it, tiers are computed here.
 _build_top_risks_json() {
   [[ "$TOP_N" -eq 0 ]] && return
-  local n="${RANK_ID[*]+${#RANK_ID[@]}}" shown=0 tier idx t out="" eid elabel ehint eff
+  local n="${RANK_ID[*]+${#RANK_ID[@]}}" shown=0 tier idx t eid elabel ehint eff
+  local -a _top_risk_objs
+  _top_risk_objs=()
   for tier in urgent high medium low; do
     for ((idx = 0; idx < n; idx++)); do
       if [[ -n "${1:-}" ]]; then
@@ -6767,19 +6769,17 @@ _build_top_risks_json() {
       fi
       [[ "$t" == "$tier" ]] || continue
       shown=$((shown + 1))
-      [[ "$shown" -gt "$TOP_N" ]] && {
-        printf '%s' "$out"
-        return
-      }
+      [[ "$shown" -gt "$TOP_N" ]] && break 2
       _json_escape "${RANK_ID[$idx]}" eid
       _json_escape "${RANK_LABEL[$idx]}" elabel
       _json_escape "${RANK_HINT[$idx]}" ehint
       _effort_of "${RANK_ID[$idx]}" eff
-      [[ -n "$out" ]] && out="$out,"
-      out="$out{\"rank\":$shown,\"id\":\"$eid\",\"status\":\"${RANK_STATUS[$idx]}\",\"tier\":\"$tier\",\"effort\":\"$eff\",\"label\":\"$elabel\",\"hint\":\"$ehint\"}"
+      _top_risk_objs[shown-1]="{\"rank\":$shown,\"id\":\"$eid\",\"status\":\"${RANK_STATUS[$idx]}\",\"tier\":\"$tier\",\"effort\":\"$eff\",\"label\":\"$elabel\",\"hint\":\"$ehint\"}"
     done
   done
-  printf '%s' "$out"
+  [[ -n "${_top_risk_objs[0]-}" ]] || return 0
+  local IFS=,
+  printf '%s' "${_top_risk_objs[*]}"
 }
 
 emit_decision_layer() {
