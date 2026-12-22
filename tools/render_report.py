@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+import errno
 import html
 import json
 import math
@@ -29,6 +30,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
 
@@ -350,16 +352,21 @@ def _checks(results: list, summary: dict, changes: dict) -> str:
     out = ['<h2>All checks</h2>']
     if not results:
         return "".join(out) + "<p>No current results.</p>"
+    order = ("fail", "warn", "skip", "pass")
+    out.append('<p>Failures and warnings are listed first.</p>')
     out.append('<fieldset><legend class="sr">Filter checks</legend>')
     filters = [("all", "All", len(results)), ("changed", "New or changed", len(changes))]
-    filters.extend((key, STATUS_LABEL[key].title(), summary[key]) for key in ("fail", "warn", "skip", "pass"))
+    filters.extend((key, STATUS_LABEL[key].title(), summary[key]) for key in order)
     for key, name, count in filters:
         if count:
             selected = " checked" if key == "all" else ""
             out.append(f'<input type="radio" name="status" id="{key}"{selected}>'
                        f'<label for="{key}">{name} · {count}</label>')
     out.append('<div class="checks">')
+    by_status = {status: [] for status in order}
     for row in results:
+        by_status[row["status"]].append(row)
+    for row in (item for status in order for item in by_status[status]):
         status = row["status"]
         change = changes.get(row["id"])
         delta = ""
@@ -461,6 +468,38 @@ def _clear_inherited_acl(fd: int) -> None:
         raise OSError("could not remove inherited ACL from the new output file") from error
 
 
+def _write_new_file(path: str, text: str) -> None:
+    """Make a complete private report visible without replacing an existing path."""
+    parent = os.path.dirname(path) or "."
+    # Stage on the same filesystem; the destination is never exposed on write
+    # or close failure. A hard link publishes atomically without overwriting
+    # another file or following an existing destination symlink.
+    try:
+        staging = tempfile.TemporaryDirectory(prefix=".render-report-", dir=parent)
+    except OSError as error:
+        raise OSError(error.errno, error.strerror, parent) from error
+    try:
+        staged = os.path.join(staging.name, "report")
+        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            _clear_inherited_acl(stream.fileno())
+            stream.write(text)
+        try:
+            os.link(staged, path)
+        except OSError as error:
+            message = error.strerror or str(error)
+            if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV):
+                message = f"{message}; the output folder must support hard links"
+            raise OSError(error.errno, message, path) from error
+    finally:
+        try:
+            staging.cleanup()
+        except OSError as error:
+            # An error cleaning temporary output must not mask the write error
+            # or report a complete, published file as failed.
+            print(f"render_report: warning: could not clear staging directory: {error}", file=sys.stderr)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -488,12 +527,7 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         if args.output:
-            # O_EXCL also refuses symlinks (including dangling links). Validate
-            # before creating anything. Never open an existing target for write.
-            fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                _clear_inherited_acl(stream.fileno())
-                stream.write(output)
+            _write_new_file(args.output, output)
         else:
             sys.stdout.buffer.write(output.encode("utf-8"))
             sys.stdout.buffer.flush()

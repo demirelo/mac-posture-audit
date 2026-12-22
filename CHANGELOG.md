@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.8.2] - 2026-12-22
+
+- Reduce repeated formatting and ranking work for large reports, preserving report output.
+- Surface warnings and failures more clearly, and preserve existing destination files when generating HTML reports.
+
 ## [1.8.1] - 2026-12-22
 
 - Speed up offline HTML report rendering by replacing the per-character Unicode surrogate scan with an ASCII fast path and a compiled pattern. Validation rules and report output are unchanged.

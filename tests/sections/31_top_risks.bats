@@ -196,6 +196,31 @@ PY
   [ -z "$output" ]
 }
 
+@test "JSON and Markdown reports recompute ranked tiers after a profile change" {
+  load_script
+  hostname() { printf fixture; }
+  TOP_N=1
+  PROFILE=normal
+  add_rank network.bluetooth.off warn "first warning"
+  add_rank supply.npm.ignorescripts warn "profile-specific warning"
+
+  local json_before json_after md_before md_after
+  json_before=$(_build_json_document)
+  md_before=$(emit_markdown_report)
+  PROFILE=founder
+  json_after=$(_build_json_document)
+  md_after=$(emit_markdown_report)
+
+  python3 - "$json_before" "$json_after" <<'PYJSON'
+import json, sys
+old, new = (json.loads(value)["top_risks"] for value in sys.argv[1:])
+assert [(risk["id"], risk["tier"]) for risk in old] == [("network.bluetooth.off", "medium")]
+assert [(risk["id"], risk["tier"]) for risk in new] == [("supply.npm.ignorescripts", "high")]
+PYJSON
+  [[ "$md_before" == *'| 1 | medium | '*'first warning |'* ]]
+  [[ "$md_after" == *'| 1 | high | '*'profile-specific warning |'* ]]
+}
+
 # ── remediation effort (v1.5) ─────────────────────────────────────────────────
 
 @test "_effort_of: structural fixes are high, setting flips are low, rest medium" {
@@ -210,6 +235,46 @@ PY
   [ "$output" = "low" ]
   run _effort_of network.listening.all_interfaces
   [ "$output" = "medium" ]
+}
+
+@test "_effort_of: literal output variable agrees with printing and has no stdout" {
+  load_script
+  local probe label effort expected
+  EFFORT_HIGH_IDS='fixture.high.* fixture.overlap.*'
+  EFFORT_LOW_IDS='fixture.low.* fixture.overlap.*'
+  for probe in fixture.high.1 fixture.low.1 fixture.medium.1 fixture.overlap.1; do
+    expected=$(_effort_of "$probe")
+    effort=untouched
+    _effort_of "$probe" effort >"$BATS_TEST_TMPDIR/output"
+    [ "$effort" = "$expected" ]
+    [ ! -s "$BATS_TEST_TMPDIR/output" ]
+  done
+  _effort_of fixture.overlap.1 effort
+  [ "$effort" = high ]
+}
+
+@test "_build_top_risks_json: large capped output keeps each escaped row and stable rank" {
+  load_script
+  TOP_N=125
+  local i row_status
+  for ((i = 0; i < 200; i++)); do
+    row_status=warn
+    if ((i % 20 == 0)); then row_status=fail; fi
+    add_rank "fixture.row.$i" "$row_status" "Label $i, \"quoted\" & café"
+  done
+  run _build_top_risks_json
+  [ "$status" -eq 0 ]
+  python3 - "$output" <<'PYJSON'
+import json
+import sys
+rows = json.loads("[" + sys.argv[1] + "]")
+ids = list(range(0, 200, 20)) + [i for i in range(200) if i % 20]
+assert len(rows) == 125
+for rank, (row, i) in enumerate(zip(rows, ids), 1):
+    assert row["rank"] == rank
+    assert row["id"] == f"fixture.row.{i}"
+    assert row["label"] == f'Label {i}, "quoted" & café'
+PYJSON
 }
 
 @test "_build_top_risks_json carries an effort field per entry" {
