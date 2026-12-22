@@ -434,6 +434,21 @@ class CommandTests(unittest.TestCase):
             report._write_new_file(str(target), "complete report")
             self.assertEqual(target.read_text(encoding="utf-8"), "complete report")
 
+    def test_enotsup_link_failure_explains_hard_links_and_leaves_no_partial_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.html"
+            error = OSError(report.errno.ENOTSUP, "Operation not supported")
+            with patch.object(report.os, "link", side_effect=error) as link:
+                with self.assertRaises(OSError) as caught:
+                    report._write_new_file(str(target), "complete report")
+            link.assert_called_once()
+            self.assertEqual(caught.exception.errno, report.errno.ENOTSUP)
+            self.assertEqual(caught.exception.filename, str(target))
+            self.assertIn("the output folder must support hard links",
+                          caught.exception.strerror)
+            self.assertFalse(target.exists())
+            self.assertFalse(list(target.parent.glob(".render-report-*")))
+
     def test_interrupted_output_leaves_no_partial_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "report.html"

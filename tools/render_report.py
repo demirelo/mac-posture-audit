@@ -488,7 +488,7 @@ def _write_new_file(path: str, text: str) -> None:
             os.link(staged, path)
         except OSError as error:
             message = error.strerror or str(error)
-            if error.errno in (errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV):
+            if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV):
                 message = f"{message}; the output folder must support hard links"
             raise OSError(error.errno, message, path) from error
     finally:
