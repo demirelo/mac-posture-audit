@@ -74,6 +74,17 @@ class RenderTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "effort"):
                 report.render(doc)
 
+    def test_all_checks_orders_statuses_and_preserves_order_within_status(self):
+        source = {"results": [
+            {"id": f"check.{label}", "label": label, "status": status}
+            for label, status in (("pass", "pass"), ("fail-first", "fail"),
+                                  ("skip", "skip"), ("fail-second", "fail"), ("warn", "warn"))
+        ]}
+        checks = report.render(source).split("<h2>All checks</h2>", 1)[1]
+        ids = ["fail-first", "fail-second", "warn", "skip", "pass"]
+        positions = [checks.index(f"<code>check.{label}</code>") for label in ids]
+        self.assertEqual(positions, sorted(positions))
+
     def test_filters_only_offer_nonempty_views_and_default_to_all(self):
         elements = Elements(report.render(fixture())).elements
         radios = [attrs for tag, attrs in elements if tag == "input"]
@@ -431,6 +442,22 @@ class CommandTests(unittest.TestCase):
                     report._write_new_file(str(target), "complete report")
             self.assertFalse(target.exists())
             self.assertFalse(list(target.parent.glob(".render-report-*")))
+
+    def test_staging_cleanup_warning_does_not_undo_published_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.html"
+            stderr = io.StringIO()
+            cleanup = tempfile.TemporaryDirectory.cleanup
+
+            def fail_cleanup(staging):
+                cleanup(staging)
+                raise OSError("simulated cleanup error")
+
+            with patch.object(report.tempfile.TemporaryDirectory, "cleanup", fail_cleanup):
+                with contextlib.redirect_stderr(stderr):
+                    report._write_new_file(str(target), "complete report")
+            self.assertEqual(target.read_text(encoding="utf-8"), "complete report")
+            self.assertIn("warning: could not clear staging directory", stderr.getvalue())
 
     def test_output_link_failure_never_truncates_existing_report(self):
         with tempfile.TemporaryDirectory() as tmp:
