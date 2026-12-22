@@ -196,6 +196,31 @@ PY
   [ -z "$output" ]
 }
 
+@test "JSON and Markdown reports recompute ranked tiers after a profile change" {
+  load_script
+  hostname() { printf fixture; }
+  TOP_N=1
+  PROFILE=normal
+  add_rank network.bluetooth.off warn "first warning"
+  add_rank supply.npm.ignorescripts warn "profile-specific warning"
+
+  local json_before json_after md_before md_after
+  json_before=$(_build_json_document)
+  md_before=$(emit_markdown_report)
+  PROFILE=founder
+  json_after=$(_build_json_document)
+  md_after=$(emit_markdown_report)
+
+  python3 - "$json_before" "$json_after" <<'PYJSON'
+import json, sys
+old, new = (json.loads(value)["top_risks"] for value in sys.argv[1:])
+assert [(risk["id"], risk["tier"]) for risk in old] == [("network.bluetooth.off", "medium")]
+assert [(risk["id"], risk["tier"]) for risk in new] == [("supply.npm.ignorescripts", "high")]
+PYJSON
+  [[ "$md_before" == *'| 1 | medium | '*'first warning |'* ]]
+  [[ "$md_after" == *'| 1 | high | '*'profile-specific warning |'* ]]
+}
+
 # ── remediation effort (v1.5) ─────────────────────────────────────────────────
 
 @test "_effort_of: structural fixes are high, setting flips are low, rest medium" {

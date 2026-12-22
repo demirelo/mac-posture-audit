@@ -6694,6 +6694,9 @@ emit_diff() {
 # _compute_tiers — tally RANK_* rows into TIER_{URGENT,HIGH,MEDIUM,LOW}_N and
 # set OVERALL_PRIORITY (highest tier present, else "none"). Shared by the text
 # decision layer and the JSON emitter.
+# A non-empty $1 also stores each row's tier in _rank_tiers, which the caller
+# must declare local so the tiers cannot outlive that one report. Skip the
+# cache when the ranking is disabled.
 _compute_tiers() {
   TIER_URGENT_N=0
   TIER_HIGH_N=0
@@ -6702,6 +6705,7 @@ _compute_tiers() {
   local i n="${RANK_ID[*]+${#RANK_ID[@]}}" t
   for ((i = 0; i < n; i++)); do
     _tier_of "${RANK_ID[$i]}" "${RANK_STATUS[$i]}" t
+    [[ -n "${1:-}" && "$TOP_N" -ne 0 ]] && _rank_tiers[i]="$t"
     case "$t" in
     urgent) TIER_URGENT_N=$((TIER_URGENT_N + 1)) ;;
     high) TIER_HIGH_N=$((TIER_HIGH_N + 1)) ;;
@@ -6748,12 +6752,18 @@ _verdict_note() {
 # _build_top_risks_json — prints the comma-joined JSON objects for the ranked
 # top_risks array body (no surrounding brackets). Empty when --top 0 or when no
 # warn/fail rows exist. Ordered urgent→high→medium→low, stable within tier.
+# A non-empty $1 reads tiers from the caller's _rank_tiers (just filled by
+# _compute_tiers); without it, tiers are computed here.
 _build_top_risks_json() {
   [[ "$TOP_N" -eq 0 ]] && return
   local n="${RANK_ID[*]+${#RANK_ID[@]}}" shown=0 tier idx t out="" eid elabel ehint eff
   for tier in urgent high medium low; do
     for ((idx = 0; idx < n; idx++)); do
-      _tier_of "${RANK_ID[$idx]}" "${RANK_STATUS[$idx]}" t
+      if [[ -n "${1:-}" ]]; then
+        t="${_rank_tiers[$idx]}"
+      else
+        _tier_of "${RANK_ID[$idx]}" "${RANK_STATUS[$idx]}" t
+      fi
       [[ "$t" == "$tier" ]] || continue
       shown=$((shown + 1))
       [[ "$shown" -gt "$TOP_N" ]] && {
@@ -6870,11 +6880,12 @@ _build_json_document() {
   JSON_HOST=$(_json_escape "$(redact host "$(hostname)")")
   JSON_MACOS=$(_json_escape "$MACOS_VER")
   JSON_ARCH=$(_json_escape "$ARCH")
-  _compute_tiers
+  local -a _rank_tiers=()
+  _compute_tiers collect
   JSON_VERDICT=$(printf '{"profile":"%s","tier":"%s","text":"%s","top_counts":{"urgent":%d,"high":%d,"medium":%d,"low":%d}}' \
     "$(_json_escape "$PROFILE")" "$OVERALL_PRIORITY" "$(_json_escape "$(_verdict_note)")" \
     "$TIER_URGENT_N" "$TIER_HIGH_N" "$TIER_MEDIUM_N" "$TIER_LOW_N")
-  JSON_TOPRISKS=$(_build_top_risks_json)
+  JSON_TOPRISKS=$(_build_top_risks_json reuse)
   JSON_TOTAL=$((PASS_N + WARN_N + FAIL_N + SKIP_N))
   local IFS=,
   printf '{\n  "host":"%s","macos":"%s","arch":"%s",\n  "summary":{"pass":%d,"warn":%d,"fail":%d,"skip":%d,"total":%d},\n  "executive_verdict":%s,\n  "top_risks":[%s],\n  "results":[\n    %s\n  ]\n}\n' \
@@ -6968,7 +6979,8 @@ _snapshot_enter_directory() {
 # (Executive Verdict + Top risks + full results table). Honors --redact (labels
 # are already redacted at emit time when --redact is set).
 emit_markdown_report() {
-  _compute_tiers
+  local -a _rank_tiers=()
+  _compute_tiers collect
   local host total i n st icon cell cell_id cell_hint
   host=$(redact host "$(hostname)")
   total=$((PASS_N + WARN_N + FAIL_N + SKIP_N))
@@ -6992,7 +7004,7 @@ emit_markdown_report() {
     local shown=0 tier idx t
     for tier in urgent high medium low; do
       for ((idx = 0; idx < ${RANK_ID[*]+${#RANK_ID[@]}}; idx++)); do
-        _tier_of "${RANK_ID[$idx]}" "${RANK_STATUS[$idx]}" t
+        t="${_rank_tiers[$idx]}"
         [[ "$t" == "$tier" ]] || continue
         shown=$((shown + 1))
         [[ "$shown" -gt "$TOP_N" ]] && break 2
