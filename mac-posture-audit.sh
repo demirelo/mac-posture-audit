@@ -33,7 +33,7 @@ set -uo pipefail
 # Match piped input with grep ... >/dev/null. With pipefail, an early
 # exit from grep -q can give the writer SIGPIPE and hide a valid match.
 
-SCRIPT_VERSION="1.8.0"
+SCRIPT_VERSION="1.8.1"
 
 # ── State ───────────────────────────────────────────────────────────────────
 # Every array below uses plain `X=()` assignment rather than `declare -a X`:
