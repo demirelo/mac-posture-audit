@@ -26,8 +26,11 @@ import html
 import json
 import math
 import os
+import re
 import subprocess
 import sys
+
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 TIER_ORDER = {"urgent": 0, "high": 1, "medium": 2, "low": 3}
 STATUS_LABEL = {"pass": "PASS", "warn": "WARN", "fail": "FAIL", "skip": "SKIP"}
@@ -129,7 +132,8 @@ def _text(value: object, field: str, *, nonempty: bool = False) -> None:
         raise ValueError(f"{field} must be a {'non-empty ' if nonempty else ''}string")
     if len(value) > MAX_TEXT_LENGTH:
         raise ValueError(f"{field} exceeds {MAX_TEXT_LENGTH} characters")
-    if any(0xD800 <= ord(char) <= 0xDFFF for char in value):
+    # ASCII cannot contain surrogate code points; keep the same check for other text.
+    if not value.isascii() and _SURROGATE.search(value):
         raise ValueError(f"{field} contains an invalid Unicode surrogate")
 
 
