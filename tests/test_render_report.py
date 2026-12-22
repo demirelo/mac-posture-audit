@@ -404,7 +404,42 @@ class CommandTests(unittest.TestCase):
                     status = report.main([str(RENDERER), str(source), "--output", str(target)])
             self.assertEqual(status, 2)
             self.assertIn("could not remove inherited ACL", stderr.getvalue())
-            self.assertEqual(target.read_bytes(), b"")
+            self.assertFalse(target.exists())
+            self.assertFalse(list(target.parent.glob(".render-report-*")))
+
+    def test_failed_write_can_be_retried_without_removing_a_partial_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.html"
+
+            def fail_after_partial_write(fd):
+                os.write(fd, b"partial report")
+                raise OSError("simulated write failure")
+
+            with patch.object(report, "_clear_inherited_acl", side_effect=fail_after_partial_write):
+                with self.assertRaisesRegex(OSError, "simulated write failure"):
+                    report._write_new_file(str(target), "complete report")
+            self.assertFalse(target.exists())
+            self.assertFalse(list(target.parent.glob(".render-report-*")))
+            report._write_new_file(str(target), "complete report")
+            self.assertEqual(target.read_text(encoding="utf-8"), "complete report")
+
+    def test_interrupted_output_leaves_no_partial_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.html"
+            with patch.object(report, "_clear_inherited_acl", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    report._write_new_file(str(target), "complete report")
+            self.assertFalse(target.exists())
+            self.assertFalse(list(target.parent.glob(".render-report-*")))
+
+    def test_output_link_failure_never_truncates_existing_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.html"
+            target.write_text("keep", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                report._write_new_file(str(target), "new report")
+            self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+            self.assertFalse(list(target.parent.glob(".render-report-*")))
 
     def test_output_refuses_existing_files_and_symlinks(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -29,6 +29,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
 
@@ -461,6 +462,21 @@ def _clear_inherited_acl(fd: int) -> None:
         raise OSError("could not remove inherited ACL from the new output file") from error
 
 
+def _write_new_file(path: str, text: str) -> None:
+    """Make a complete private report visible without replacing an existing path."""
+    parent = os.path.dirname(path) or "."
+    # Stage on the same filesystem; the destination is never exposed on write
+    # or close failure. A hard link publishes atomically without overwriting
+    # another file or following an existing destination symlink.
+    with tempfile.TemporaryDirectory(prefix=".render-report-", dir=parent) as staging:
+        staged = os.path.join(staging, "report")
+        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            _clear_inherited_acl(stream.fileno())
+            stream.write(text)
+        os.link(staged, path, follow_symlinks=False)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -488,12 +504,7 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         if args.output:
-            # O_EXCL also refuses symlinks (including dangling links). Validate
-            # before creating anything. Never open an existing target for write.
-            fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                _clear_inherited_acl(stream.fileno())
-                stream.write(output)
+            _write_new_file(args.output, output)
         else:
             sys.stdout.buffer.write(output.encode("utf-8"))
             sys.stdout.buffer.flush()
