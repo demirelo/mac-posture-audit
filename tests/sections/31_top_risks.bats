@@ -237,6 +237,22 @@ PYJSON
   [ "$output" = "medium" ]
 }
 
+@test "_effort_of: literal output variable agrees with printing and has no stdout" {
+  load_script
+  local probe label effort expected
+  EFFORT_HIGH_IDS='fixture.high.* fixture.overlap.*'
+  EFFORT_LOW_IDS='fixture.low.* fixture.overlap.*'
+  for probe in fixture.high.1 fixture.low.1 fixture.medium.1 fixture.overlap.1; do
+    expected=$(_effort_of "$probe")
+    effort=untouched
+    _effort_of "$probe" effort >"$BATS_TEST_TMPDIR/output"
+    [ "$effort" = "$expected" ]
+    [ ! -s "$BATS_TEST_TMPDIR/output" ]
+  done
+  _effort_of fixture.overlap.1 effort
+  [ "$effort" = high ]
+}
+
 @test "_build_top_risks_json carries an effort field per entry" {
   load_script
   add_rank ext.wallet fail "wallet"

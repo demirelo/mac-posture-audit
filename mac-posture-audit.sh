@@ -685,14 +685,15 @@ _tier_of() {
 
 # _effort_of ID — prints the remediation effort (low|medium|high) for ranking
 # "fix these first" by impact-per-effort. high takes precedence over low.
+# Optional $2 is the literal name of a caller-local variable: the label is
+# stored there instead of printed. Never pass a name taken from report data.
 _effort_of() {
-  local id="$1"
-  if _id_matches_pattern "$id" "$EFFORT_HIGH_IDS"; then
-    printf 'high'
-  elif _id_matches_pattern "$id" "$EFFORT_LOW_IDS"; then
-    printf 'low'
+  if _id_matches_pattern "$1" "$EFFORT_HIGH_IDS"; then
+    _report_value 'high' "${2:-}"
+  elif _id_matches_pattern "$1" "$EFFORT_LOW_IDS"; then
+    _report_value 'low' "${2:-}"
   else
-    printf 'medium'
+    _report_value 'medium' "${2:-}"
   fi
 }
 
@@ -6773,7 +6774,7 @@ _build_top_risks_json() {
       _json_escape "${RANK_ID[$idx]}" eid
       _json_escape "${RANK_LABEL[$idx]}" elabel
       _json_escape "${RANK_HINT[$idx]}" ehint
-      eff=$(_effort_of "${RANK_ID[$idx]}")
+      _effort_of "${RANK_ID[$idx]}" eff
       [[ -n "$out" ]] && out="$out,"
       out="$out{\"rank\":$shown,\"id\":\"$eid\",\"status\":\"${RANK_STATUS[$idx]}\",\"tier\":\"$tier\",\"effort\":\"$eff\",\"label\":\"$elabel\",\"hint\":\"$ehint\"}"
     done
@@ -6825,7 +6826,7 @@ emit_decision_layer() {
       else
         line="${RANK_LABEL[$idx]}"
       fi
-      eff=$(_effort_of "${RANK_ID[$idx]}")
+      _effort_of "${RANK_ID[$idx]}" eff
       printf "  %d. %s[%s · %s effort]%s %s\n" "$shown" "$c" "$tier" "$eff" "$NC" "$line"
     done
   done
@@ -7001,7 +7002,7 @@ emit_markdown_report() {
   printf '## Top risks to address\n\n' || return 2
   if [[ "$TOP_N" -ne 0 && ${RANK_ID[*]+${#RANK_ID[@]}} -gt 0 ]]; then
     printf '| # | tier | effort | id | finding |\n|---|------|--------|----|---------|\n' || return 2
-    local shown=0 tier idx t
+    local shown=0 tier idx t eff
     for tier in urgent high medium low; do
       for ((idx = 0; idx < ${RANK_ID[*]+${#RANK_ID[@]}}; idx++)); do
         t="${_rank_tiers[$idx]}"
@@ -7009,7 +7010,8 @@ emit_markdown_report() {
         shown=$((shown + 1))
         [[ "$shown" -gt "$TOP_N" ]] && break 2
         _md_cell "${RANK_LABEL[$idx]}" cell
-        printf '| %d | %s | %s | `%s` | %s |\n' "$shown" "$tier" "$(_effort_of "${RANK_ID[$idx]}")" "${RANK_ID[$idx]}" "$cell" || return 2
+        _effort_of "${RANK_ID[$idx]}" eff
+        printf '| %d | %s | %s | `%s` | %s |\n' "$shown" "$tier" "$eff" "${RANK_ID[$idx]}" "$cell" || return 2
       done
     done
     printf '\n' || return 2
