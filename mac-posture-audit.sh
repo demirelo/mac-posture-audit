@@ -6774,7 +6774,7 @@ _build_top_risks_json() {
       _json_escape "${RANK_LABEL[$idx]}" elabel
       _json_escape "${RANK_HINT[$idx]}" ehint
       _effort_of "${RANK_ID[$idx]}" eff
-      _top_risk_objs[shown-1]="{\"rank\":$shown,\"id\":\"$eid\",\"status\":\"${RANK_STATUS[$idx]}\",\"tier\":\"$tier\",\"effort\":\"$eff\",\"label\":\"$elabel\",\"hint\":\"$ehint\"}"
+      _top_risk_objs[shown - 1]="{\"rank\":$shown,\"id\":\"$eid\",\"status\":\"${RANK_STATUS[$idx]}\",\"tier\":\"$tier\",\"effort\":\"$eff\",\"label\":\"$elabel\",\"hint\":\"$ehint\"}"
     done
   done
   [[ -n "${_top_risk_objs[0]-}" ]] || return 0
