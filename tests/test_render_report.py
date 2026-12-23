@@ -74,6 +74,17 @@ class RenderTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "effort"):
                 report.render(doc)
 
+    def test_all_checks_orders_statuses_and_preserves_order_within_status(self):
+        source = {"results": [
+            {"id": f"check.{label}", "label": label, "status": status}
+            for label, status in (("pass", "pass"), ("fail-first", "fail"),
+                                  ("skip", "skip"), ("fail-second", "fail"), ("warn", "warn"))
+        ]}
+        checks = report.render(source).split("<h2>All checks</h2>", 1)[1]
+        ids = ["fail-first", "fail-second", "warn", "skip", "pass"]
+        positions = [checks.index(f"<code>check.{label}</code>") for label in ids]
+        self.assertEqual(positions, sorted(positions))
+
     def test_filters_only_offer_nonempty_views_and_default_to_all(self):
         elements = Elements(report.render(fixture())).elements
         radios = [attrs for tag, attrs in elements if tag == "input"]
@@ -252,6 +263,18 @@ class RenderTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.render(doc)
 
+    def test_unicode_surrogate_check_preserves_scalar_boundaries(self):
+        for value in ("prefix\ud800suffix", "prefix\udbffsuffix",
+                      "prefix\udc00suffix", "prefix\udfffsuffix",
+                      "prefix\ud83d\ude80suffix"):
+            with self.subTest(value=repr(value)), self.assertRaisesRegex(
+                    ValueError, "host contains an invalid Unicode surrogate"):
+                report.render(dict(fixture(), host=value))
+        value = "ASCII\u00e9\ud7ff\ue000\U0001f680<tail>"
+        output = report.render(dict(fixture(), host=value))
+        self.assertIn("ASCII\u00e9\ud7ff\ue000\U0001f680&lt;tail&gt;", output)
+        self.assertIn(b"\xf0\x9f\x9a\x80", output.encode("utf-8"))
+
     def test_row_limit_is_enforced_before_processing(self):
         with self.assertRaisesRegex(ValueError, "exceeds"):
             report.render({"results": [None] * (report.MAX_ROWS + 1)})
@@ -392,7 +415,73 @@ class CommandTests(unittest.TestCase):
                     status = report.main([str(RENDERER), str(source), "--output", str(target)])
             self.assertEqual(status, 2)
             self.assertIn("could not remove inherited ACL", stderr.getvalue())
-            self.assertEqual(target.read_bytes(), b"")
+            self.assertFalse(target.exists())
+            self.assertFalse(list(target.parent.glob(".render-report-*")))
+
+    def test_failed_write_can_be_retried_without_removing_a_partial_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.html"
+
+            def fail_after_partial_write(fd):
+                os.write(fd, b"partial report")
+                raise OSError("simulated write failure")
+
+            with patch.object(report, "_clear_inherited_acl", side_effect=fail_after_partial_write):
+                with self.assertRaisesRegex(OSError, "simulated write failure"):
+                    report._write_new_file(str(target), "complete report")
+            self.assertFalse(target.exists())
+            self.assertFalse(list(target.parent.glob(".render-report-*")))
+            report._write_new_file(str(target), "complete report")
+            self.assertEqual(target.read_text(encoding="utf-8"), "complete report")
+
+    def test_enotsup_link_failure_explains_hard_links_and_leaves_no_partial_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.html"
+            error = OSError(report.errno.ENOTSUP, "Operation not supported")
+            with patch.object(report.os, "link", side_effect=error) as link:
+                with self.assertRaises(OSError) as caught:
+                    report._write_new_file(str(target), "complete report")
+            link.assert_called_once()
+            self.assertEqual(caught.exception.errno, report.errno.ENOTSUP)
+            self.assertEqual(caught.exception.filename, str(target))
+            self.assertIn("the output folder must support hard links",
+                          caught.exception.strerror)
+            self.assertFalse(target.exists())
+            self.assertFalse(list(target.parent.glob(".render-report-*")))
+
+    def test_interrupted_output_leaves_no_partial_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.html"
+            with patch.object(report, "_clear_inherited_acl", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    report._write_new_file(str(target), "complete report")
+            self.assertFalse(target.exists())
+            self.assertFalse(list(target.parent.glob(".render-report-*")))
+
+    def test_staging_cleanup_warning_does_not_undo_published_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.html"
+            stderr = io.StringIO()
+            cleanup = tempfile.TemporaryDirectory.cleanup
+
+            def fail_cleanup(staging):
+                cleanup(staging)
+                raise OSError("simulated cleanup error")
+
+            with patch.object(report.tempfile.TemporaryDirectory, "cleanup", fail_cleanup):
+                with contextlib.redirect_stderr(stderr):
+                    report._write_new_file(str(target), "complete report")
+            self.assertEqual(target.read_text(encoding="utf-8"), "complete report")
+            self.assertIn("warning: could not clear staging directory", stderr.getvalue())
+
+    def test_output_link_failure_never_truncates_existing_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "report.html"
+            target.write_text("keep", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                report._write_new_file(str(target), "new report")
+            self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+            self.assertFalse(list(target.parent.glob(".render-report-*")))
 
     def test_output_refuses_existing_files_and_symlinks(self):
         with tempfile.TemporaryDirectory() as tmp:
