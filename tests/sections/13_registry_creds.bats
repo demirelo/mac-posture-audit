@@ -161,3 +161,36 @@ exit 1'
   assert_recorded warn 'cargo credential file(s) present; permissions could not be verified'
   [ "$(_status_of supply.registry_credentials.present)" = warn ]
 }
+
+@test "npm token from an environment variable — passes" {
+  load_script
+  isolate_home
+  printf '# _authToken=old\n//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n//npm.example/:_authToken="${OTHER_TOKEN}"\n' >"$HOME/.npmrc"
+  _check_supply_npm_token
+  assert_recorded pass "No plaintext npm registry token"
+}
+
+@test "a literal npm token next to an environment reference — warns" {
+  load_script
+  isolate_home
+  printf '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n//npm.example/:_authToken = "abc123"\n' >"$HOME/.npmrc"
+  _check_supply_npm_token
+  assert_recorded warn "npm registry auth token stored in plaintext"
+}
+
+@test "~/.pypirc with a token username but no password — passes" {
+  load_script
+  isolate_home
+  printf '[pypi]\nusername = __token__\n' >"$HOME/.pypirc"
+  _check_supply_pypirc_creds
+  assert_recorded pass "No plaintext PyPI upload credentials"
+}
+
+@test "versioned Discord and Slack workflow webhooks — warn" {
+  load_script
+  isolate_home
+  printf 'x https://discord.com/api/v10/webhooks/1/abc\n' >"$HOME/.zlogin"
+  printf 'x https://hooks.slack.com/triggers/T0/1/abc\n' >"$HOME/.zshrc"
+  _check_shell_webhook
+  assert_recorded warn "2 shell rc file(s): Discord, Slack"
+}
