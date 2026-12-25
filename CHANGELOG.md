@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- Accept `${NPM_TOKEN}` references in `~/.npmrc` and a `__token__` user name without a password in `~/.pypirc`. Neither stores a secret.
+- Find passwords in one-line `~/.netrc` entries, and secrets in `~/.zprofile`, `~/.zlogin` and the fish configuration.
+- Find invisible Unicode tag characters, more pipe-to-shell forms and more prompt-injection phrases in agent instruction files. A download piped to `shasum` no longer counts as pipe-to-shell.
+- Recognize versioned Discord webhooks and Slack workflow webhooks.
+- Look for PostHog personal keys (`phx_`). Do not report the public PostHog (`phc_`) and Stripe (`pk_live_`) keys, or ordinary words that contain `sk-`.
+
 ## [1.8.2] - 2026-12-22
 
 - Reduce repeated formatting and ranking work for large reports, preserving report output.

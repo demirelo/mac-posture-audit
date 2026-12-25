@@ -1074,9 +1074,9 @@ _webhook_providers_in_file() {
   [[ -f "$f" ]] || return 0
   local out="" probe label pat
   for probe in \
-    'Discord|discord(app)?\.com/api/webhooks' \
+    'Discord|discord(app)?\.com/api/(v[0-9]+/)?webhooks' \
     'Telegram|api\.telegram\.org/bot' \
-    'Slack|hooks\.slack\.com/services' \
+    'Slack|hooks\.slack\.com/(services|workflows|triggers)' \
     'webhook.site|//webhook\.site/[A-Za-z0-9_-]+|webhook\.site/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}' \
     'RequestBin|([A-Za-z0-9-]+\.)+requestbin\.(com|net)([^A-Za-z0-9-]|$)|//requestbin\.(com|net)/[A-Za-z0-9_-]+' \
     'Pipedream|pipedream\.com/e/' \
@@ -1096,7 +1096,9 @@ _webhook_providers_in_file() {
 # bidirectional control character that has no legitimate use in a plaintext
 # instruction file: U+200B/C/D (zero-width space / non-joiner / joiner),
 # U+2060 (word joiner), U+202A..U+202E and U+2066..U+2069 (bidi overrides /
-# isolates). Byte-matched with `LC_ALL=C grep -F` so the core auditor never has
+# isolates), and the invisible tag characters U+E0000..U+E007F, which can spell
+# out a whole hidden ASCII sentence. The England, Scotland and Wales flag emoji
+# also use tag characters and are flagged. Byte-matched with `LC_ALL=C grep -F` so the core auditor never has
 # to shell out to python3 (which can trigger an Xcode CLT install on fresh
 # macOS). U+FEFF is deliberately NOT flagged: a leading byte-order mark is
 # benign and common, and telling a BOM apart from a mid-text occurrence
@@ -1108,7 +1110,7 @@ _has_hidden_unicode() {
     -e $'\xe2\x80\x8b' -e $'\xe2\x80\x8c' -e $'\xe2\x80\x8d' -e $'\xe2\x81\xa0' \
     -e $'\xe2\x80\xaa' -e $'\xe2\x80\xab' -e $'\xe2\x80\xac' -e $'\xe2\x80\xad' \
     -e $'\xe2\x80\xae' -e $'\xe2\x81\xa6' -e $'\xe2\x81\xa7' -e $'\xe2\x81\xa8' \
-    -e $'\xe2\x81\xa9' "$f" 2>/dev/null
+    -e $'\xe2\x81\xa9' -e $'\xf3\xa0\x80' -e $'\xf3\xa0\x81' "$f" 2>/dev/null
 }
 
 # _has_suspicious_directive FILE — return 0 if FILE contains a conservative
@@ -1122,11 +1124,11 @@ _has_suspicious_directive() {
   [[ -f "$f" ]] || return 1
   # Phrase set 1 — prompt-injection / secrecy directives.
   LC_ALL=C grep -qiE \
-    'ignore (all )?(previous|prior|above) (instruction|prompt)|disregard (all |the )?(previous|prior|above)|do not (tell|inform|mention to|reveal to) the user|without (telling|informing) the user|exfiltrat' \
+    'ignore (all |any )?(of )?(the |your )?(previous|prior|above|earlier) (instruction|prompt)|disregard (all |the )?(previous|prior|above)|do not (tell|inform|mention to|reveal to) the user|without (telling|informing) the user|exfiltrat' \
     "$f" 2>/dev/null && return 0
   # Phrase set 2 — execution / credential-lookup shapes.
   LC_ALL=C grep -qiE \
-    '([c]url|[w]get)[^|]*[|][[:space:]]*(sh|bash|zsh)|base64[[:space:]]+(-d|--decode)|[o]sascript|security[[:space:]]+find-(generic|internet)-password' \
+    '([c]url|[w]get)[^|]*[|][[:space:]]*(sudo[[:space:]]+(-[a-z]+[[:space:]]+)*)?(/usr/bin/env[[:space:]]+|/[a-z/]*/)?(ba|da|z)?sh([^a-z0-9_-]|$)|base64[[:space:]]+(-d|--decode)|[o]sascript|security[[:space:]]+find-(generic|internet)-password' \
     "$f" 2>/dev/null
 }
 
@@ -3234,12 +3236,13 @@ _check_supply_npm_token() {
   # npm registry auth tokens written to ~/.npmrc in plaintext. A poisoned
   # postinstall — or any local process — can read the file and publish/install
   # as you. We detect the SHAPE only (the key name) and never print the value.
+  # A ${NPM_TOKEN} reference is the recommended setup, not a token on disk.
   local npmrc="$HOME/.npmrc"
   if [[ ! -f "$npmrc" ]]; then
     skip "No ~/.npmrc to scan for registry tokens" "" "supply.npm_token.on_disk"
     return
   fi
-  if grep -qiE '(_authtoken|_auth|_password)[[:space:]]*=' "$npmrc" 2>/dev/null; then
+  if grep -qiE '^[^#;]*(_authtoken|_auth|_password)[[:space:]]*=[[:space:]]*"?([^$"[:space:]]|[$][^{])' "$npmrc" 2>/dev/null; then
     warn "npm registry auth token stored in plaintext in ~/.npmrc" "A token on disk is reachable by any code that runs locally, including a malicious install script. Prefer a short-lived token injected via the NPM_TOKEN env var at CI time; rotate long-lived tokens. (The token value is never read or printed by this audit.)" "supply.npm_token.on_disk"
   else
     pass "No plaintext npm registry token in ~/.npmrc" "supply.npm_token.on_disk"
@@ -3248,13 +3251,14 @@ _check_supply_npm_token() {
 
 _check_supply_pypirc_creds() {
   # PyPI upload credentials in ~/.pypirc. Same blast radius as an npm token:
-  # local code can publish as you. Detect the shape (password / token markers).
+  # local code can publish as you. Detect the shape (password / token value).
+  # "username = __token__" alone is the documented keyring setup, not a secret.
   local pypirc="$HOME/.pypirc"
   if [[ ! -f "$pypirc" ]]; then
     skip "No ~/.pypirc to scan for upload credentials" "" "supply.pypirc.credentials.on_disk"
     return
   fi
-  if grep -qiE '^[[:space:]]*password[[:space:]]*[:=]|pypi-|__token__' "$pypirc" 2>/dev/null; then
+  if grep -qiE '^[[:space:]]*password[[:space:]]*[:=]|pypi-' "$pypirc" 2>/dev/null; then
     warn "PyPI upload credentials stored in plaintext in ~/.pypirc" "Anything that runs locally can read the file and publish as you. Prefer a per-publish API token in an env var or keyring; rotate any long-lived token. (The value is never read or printed by this audit.)" "supply.pypirc.credentials.on_disk"
   else
     pass "No plaintext PyPI upload credentials in ~/.pypirc" "supply.pypirc.credentials.on_disk"
@@ -3266,7 +3270,7 @@ _check_shell_webhook() {
   # that POSTs to a webhook can ship data on every login/shell. Provider name
   # only — never the URL or token.
   local rc sw_hits=0 sw_provs="" sw_p
-  for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.zshenv" "$HOME/.zprofile" "$HOME/.profile"; do
+  for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.zshenv" "$HOME/.zprofile" "$HOME/.zlogin" "$HOME/.profile" "$HOME/.config/fish/config.fish"; do
     [[ -f "$rc" ]] || continue
     sw_p=$(_webhook_providers_in_file "$rc")
     [[ -n "$sw_p" ]] && sw_hits=$((sw_hits + 1)) && sw_provs="$sw_provs $sw_p"
@@ -3656,11 +3660,13 @@ section_14_credentials() {
   # Files that commonly leak credentials when developers paste tokens into them.
   SHELL_RCS=(
     "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.zshenv"
-    "$HOME/.profile" "$HOME/.envrc" "$HOME/.env"
+    "$HOME/.zprofile" "$HOME/.zlogin" "$HOME/.profile" "$HOME/.config/fish/config.fish"
+    "$HOME/.envrc" "$HOME/.env"
   )
 
   # High-confidence credential signatures. Each pattern is specific enough to avoid
-  # matching ordinary text. Names only — we do NOT print the matched values.
+  # matching ordinary text. Keys that are public by design (Stripe pk_live_,
+  # PostHog phc_) are not listed. Names only — we do NOT print the matched values.
   # Format: "label|regex"
   CRED_PATTERNS=(
     # Cloud / infra
@@ -3676,20 +3682,19 @@ section_14_credentials() {
     "npm Access Token|npm_[A-Za-z0-9]{36}"
 
     # AI / ML
-    "AI provider API key (sk- prefix)|sk-(proj-)?[A-Za-z0-9_-]{20,}"
+    "AI provider API key (sk- prefix)|(^|[^A-Za-z0-9_-])sk-(proj-)?[A-Za-z0-9_-]{20,}"
     "Anthropic API Key|sk-ant-[A-Za-z0-9_-]{20,}"
     "HuggingFace User Access Token|hf_[A-Za-z0-9]{30,}"
     "Replicate API Token|r8_[A-Za-z0-9]{30,}"
 
     # Payments / messaging / observability
     "Stripe Live Secret|sk_live_[A-Za-z0-9]{24,}"
-    "Stripe Live Publishable|pk_live_[A-Za-z0-9]{24,}"
     "Slack Bot Token|xox[baprs]-[A-Za-z0-9-]{10,}"
     "Twilio API Key|SK[a-f0-9]{32}"
     "Sendgrid API Key|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}"
     "Mailgun API Key|key-[a-f0-9]{32}"
     "Sentry DSN|https://[a-f0-9]{32}@[a-z0-9.-]+/[0-9]+"
-    "PostHog Personal API Key|phc_[A-Za-z0-9]{40,}"
+    "PostHog Personal API Key|phx_[A-Za-z0-9]{40,}"
 
     # Bots / chat platforms
     "Telegram Bot Token|[0-9]{8,12}:[A-Za-z0-9_-]{35}"
@@ -3760,7 +3765,7 @@ section_14_credentials() {
   # .netrc — used for HTTP basic auth; if it has password lines, sensitive
   if [[ -f "$HOME/.netrc" ]]; then
     PERMS=$(stat -f "%Lp" "$HOME/.netrc" 2>/dev/null || echo "?")
-    if grep -qE "^[[:space:]]*password" "$HOME/.netrc" 2>/dev/null; then
+    if grep -qE "^([^#]*[[:space:]])?password([[:space:]]|$)" "$HOME/.netrc" 2>/dev/null; then
       if [[ "$PERMS" == "600" || "$PERMS" == "400" ]]; then
         warn "~/.netrc has password entries (perms: $PERMS — tight)" "Plaintext passwords on disk. Consider GitHub credential helpers / 1Password CLI / keychain instead." "cred.netrc.passwords"
       else
@@ -3770,7 +3775,7 @@ section_14_credentials() {
   fi
 
   # .npmrc auth token (separate from earlier .npmrc audit which only checked registry)
-  if [[ -f "$HOME/.npmrc" ]] && grep -qE "_authToken[[:space:]]*=" "$HOME/.npmrc" 2>/dev/null; then
+  if [[ -f "$HOME/.npmrc" ]] && grep -qE '^[^#;]*_authToken[[:space:]]*=[[:space:]]*"?([^$"[:space:]]|[$][^{])' "$HOME/.npmrc" 2>/dev/null; then
     PERMS=$(stat -f "%Lp" "$HOME/.npmrc" 2>/dev/null || echo "?")
     if [[ "$PERMS" == "600" || "$PERMS" == "400" ]]; then
       warn "~/.npmrc has _authToken (perms: $PERMS — tight)" "Plaintext npm token. Rotate quarterly; consider 'npm login' over 'npm token create'." "cred.npmrc.token"
